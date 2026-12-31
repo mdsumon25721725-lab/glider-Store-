@@ -19,7 +19,8 @@ data class OtpVerifyResponse(
     val customToken: String,
     val uid: String,
     val email: String,
-    val isAdmin: Boolean
+    val isAdmin: Boolean,
+    val uploadAccess: Boolean
 )
 
 class GliderBackendException(
@@ -36,6 +37,54 @@ class GliderCloudFunctionsClient(
         .build()
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    suspend fun checkHealth(): Result<BackendHealthStatus> = withContext(Dispatchers.IO) {
+        val url = "${baseUrl.trimEnd('/')}/health"
+        try {
+            val request = Request.Builder()
+                .url(url)
+                .get()
+                .header("Accept", "application/json")
+                .build()
+            client.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@withContext Result.success(
+                        BackendHealthStatus(
+                            checking = false,
+                            reachable = false,
+                            message = "Health check returned HTTP ${response.code}. Deploy functions/ to enable Glider Mail OTP."
+                        )
+                    )
+                }
+                val json = runCatching { JSONObject(raw) }.getOrDefault(JSONObject())
+                val smtpOk = json.optBoolean("smtpConfigured", false)
+                val hmacOk = json.optBoolean("hmacConfigured", false)
+                val msg = when {
+                    smtpOk && hmacOk -> "Connected to Glider Mail OTP server."
+                    !smtpOk -> "Server reachable, but Glider Mail SMTP secrets are not set yet."
+                    else -> "Server reachable, but OTP HMAC secret is missing."
+                }
+                Result.success(
+                    BackendHealthStatus(
+                        checking = false,
+                        reachable = json.optBoolean("ok", true),
+                        smtpConfigured = smtpOk,
+                        hmacConfigured = hmacOk,
+                        message = msg
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            Result.success(
+                BackendHealthStatus(
+                    checking = false,
+                    reachable = false,
+                    message = "Cannot reach $baseUrl: ${e.localizedMessage ?: "Network error"}"
+                )
+            )
+        }
+    }
 
     suspend fun requestOtp(email: String): Result<OtpRequestResponse> = postJson(
         path = "/requestOtp",
@@ -67,7 +116,8 @@ class GliderCloudFunctionsClient(
             customToken = token,
             uid = body.optString("uid", ""),
             email = body.optString("email", email.trim().lowercase()),
-            isAdmin = body.optBoolean("isAdmin", false)
+            isAdmin = body.optBoolean("isAdmin", false),
+            uploadAccess = body.optBoolean("uploadAccess", false)
         )
     }
 
@@ -125,6 +175,19 @@ class GliderCloudFunctionsClient(
         bearerToken = idToken
     ) { }
 
+    suspend fun setUserUploadAccess(
+        idToken: String,
+        userId: String,
+        uploadAccess: Boolean
+    ): Result<Unit> = postJson(
+        path = "/setUserUploadAccess",
+        payload = JSONObject().apply {
+            put("userId", userId)
+            put("uploadAccess", uploadAccess)
+        },
+        bearerToken = idToken
+    ) { }
+
     suspend fun recordEvent(
         idToken: String,
         eventType: String,
@@ -169,7 +232,7 @@ class GliderCloudFunctionsClient(
                 if (!response.isSuccessful) {
                     val serverError = json.optString("error", "").ifBlank {
                         when (response.code) {
-                            404 -> "Cloud Function $path is not deployed at $baseUrl."
+                            404 -> "Cloud Function $path is not deployed at $baseUrl yet."
                             401 -> "Authentication required or verification code rejected."
                             403 -> "Server denied access for this account."
                             429 -> "Too many requests. Please wait and retry."

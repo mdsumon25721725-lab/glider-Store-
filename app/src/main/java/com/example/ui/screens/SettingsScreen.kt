@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,10 +22,14 @@ import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Login
+import androidx.compose.material.icons.outlined.NetworkCheck
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -37,12 +42,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.AppConfig
+import com.example.data.BackendHealthStatus
 import com.example.data.SessionProfile
 import com.example.ui.components.MonospaceMetadataRow
 import com.example.ui.components.StatusPill
+import com.example.ui.components.WhatsAppUploadAccessCard
 
 @Composable
 fun SettingsScreen(
@@ -50,10 +58,13 @@ fun SettingsScreen(
     darkTheme: Boolean,
     showAdminToggle: Boolean,
     isAdminMode: Boolean,
+    backendHealth: BackendHealthStatus,
+    onCheckBackendHealth: () -> Unit,
     onToggleDarkTheme: () -> Unit,
     onSetAdminMode: (Boolean) -> Unit,
     onOpenSignIn: () -> Unit,
     onSignOut: () -> Unit,
+    onNotify: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -102,14 +113,14 @@ fun SettingsScreen(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = session?.email ?: "Sign in with @${AppConfig.ALLOWED_DOMAIN} to upload APKs",
+                                    text = session?.email ?: "Sign in with @${AppConfig.ALLOWED_DOMAIN} to rate, review, or request upload access",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             if (session != null && session.emailVerified) {
                                 StatusPill(
-                                    label = "VERIFIED",
+                                    label = if (session.canUploadApk) "UPLOADER" else "VERIFIED",
                                     containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                                     contentColor = MaterialTheme.colorScheme.onTertiaryContainer
                                 )
@@ -147,6 +158,13 @@ fun SettingsScreen(
                         }
                     }
                 }
+            }
+
+            // Visible to everyone: Upload Access (WhatsApp 01753062886)
+            item(key = "upload_access_card") {
+                WhatsAppUploadAccessCard(
+                    onNotify = onNotify
+                )
             }
 
             // Strictly visible ONLY when server-verified as mdsumon25721725@glider.top
@@ -257,7 +275,7 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "Backend Configuration",
+                            text = "Glider Mail & Backend Status",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -265,6 +283,54 @@ fun SettingsScreen(
                         MonospaceMetadataRow(label = "Firebase Project", value = AppConfig.PROJECT_ID)
                         MonospaceMetadataRow(label = "Package ID", value = "com.aistudio.gliderstore.vqpmlx")
                         MonospaceMetadataRow(label = "Auth Domain", value = "@${AppConfig.ALLOWED_DOMAIN}")
+                        MonospaceMetadataRow(label = "Functions URL", value = AppConfig.functionsBaseUrl)
+
+                        if (backendHealth.message.isNotBlank()) {
+                            val ok = backendHealth.reachable && backendHealth.smtpConfigured && backendHealth.hmacConfigured
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(MaterialTheme.shapes.small)
+                                    .background(
+                                        if (ok) MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f)
+                                        else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                                    )
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (ok) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = if (ok) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = backendHealth.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (ok) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = onCheckBackendHealth,
+                            enabled = !backendHealth.checking,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("check_backend_health_button")
+                        ) {
+                            if (backendHealth.checking) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Checking Glider Mail…")
+                            } else {
+                                Icon(Icons.Outlined.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Test Glider Mail Connection")
+                            }
+                        }
                     }
                 }
             }

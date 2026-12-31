@@ -51,6 +51,16 @@ service cloud.firestore {
       );
     }
 
+    // Server-enforced upload permission: Admin OR active @glider.top member explicitly granted uploadAccess by Admin.
+    function canUploadApk() {
+      return isAdmin() || (
+        isGliderMember() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.uploadAccess == true
+      );
+    }
+
     function isValidCategory(category) {
       return category in [
         'Productivity', 'Developer Tools', 'Utilities',
@@ -99,8 +109,19 @@ service cloud.firestore {
              data.downloadCount is int && data.downloadCount >= 0 &&
              data.status in ['published', 'unpublished'] &&
              (!('minSdk' in data) || (data.minSdk is int && data.minSdk >= 1 && data.minSdk <= 40)) &&
+             (!('iconUrl' in data) || data.iconUrl == null || isValidHttpsUrl(data.iconUrl)) &&
              data.sourceSubmissionId is string && isValidId(data.sourceSubmissionId) &&
              isValidTimestamp(data.publishedAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidReview(data, reviewerUid) {
+      return data.reviewerUid == reviewerUid &&
+             data.reviewerName is string && data.reviewerName.size() >= 2 && data.reviewerName.size() <= 60 &&
+             data.rating is int && data.rating >= 1 && data.rating <= 5 &&
+             data.comment is string && data.comment.size() >= 1 && data.comment.size() <= 1000 &&
+             (!('positive' in data) || data.positive is bool) &&
+             isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
 
@@ -136,6 +157,7 @@ service cloud.firestore {
              data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 80 &&
              data.role in ['member', 'admin'] &&
              data.status in ['active', 'suspended'] &&
+             (!('uploadAccess' in data) || data.uploadAccess is bool) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt) &&
              (!('lastSignInAt' in data) || data.lastSignInAt == null || isValidTimestamp(data.lastSignInAt));
@@ -145,11 +167,13 @@ service cloud.firestore {
       return data.eventType in [
                'sign_in', 'sign_out', 'apk_submitted', 'apk_downloaded',
                'submission_approved', 'submission_rejected',
-               'app_published', 'app_unpublished', 'user_status_updated'
+               'app_published', 'app_unpublished',
+               'user_status_updated', 'user_upload_access_updated',
+               'review_submitted'
              ] &&
              data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
              data.actorEmail is string && data.actorEmail.size() >= 12 && data.actorEmail.size() <= 160 &&
-             data.targetType is string && data.targetType in ['session', 'submission', 'app', 'user'] &&
+             data.targetType is string && data.targetType in ['session', 'submission', 'app', 'user', 'review'] &&
              data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
              data.summary is string && data.summary.size() >= 3 && data.summary.size() <= 400 &&
              data.source == 'client' &&
@@ -159,7 +183,8 @@ service cloud.firestore {
     function isAdminEventType(eventType) {
       return eventType in [
         'submission_approved', 'submission_rejected',
-        'app_published', 'app_unpublished', 'user_status_updated'
+        'app_published', 'app_unpublished',
+        'user_status_updated', 'user_upload_access_updated'
       ];
     }
 
@@ -180,7 +205,7 @@ service cloud.firestore {
                          'appName', 'packageName', 'versionName', 'versionCode', 'category',
                          'description', 'releaseNotes', 'developerName', 'publisherUid',
                          'storagePath', 'downloadUrl', 'sha256', 'fileSizeBytes',
-                         'downloadCount', 'status', 'minSdk', 'sourceSubmissionId',
+                         'downloadCount', 'status', 'minSdk', 'iconUrl', 'sourceSubmissionId',
                          'publishedAt', 'updatedAt'
                        ]) &&
                        isValidPublishedApp(incoming());
@@ -195,7 +220,7 @@ service cloud.firestore {
                             'appName', 'versionName', 'versionCode', 'category',
                             'description', 'releaseNotes', 'developerName',
                             'storagePath', 'downloadUrl', 'sha256', 'fileSizeBytes',
-                            'minSdk', 'status', 'downloadCount', 'updatedAt'
+                            'minSdk', 'iconUrl', 'status', 'downloadCount', 'updatedAt'
                           ])) ||
                          // Atomic single-step download counter increment by signed-in @glider.top member
                          (isGliderMember() &&
@@ -205,9 +230,39 @@ service cloud.firestore {
                        );
 
       allow delete: if isAdmin() && isValidId(appId);
+
+      // ---- Subcollection: reviews (Public read, verified @glider.top owner write) ----
+      match /reviews/{reviewerUid} {
+        allow get, list: if isValidId(appId) &&
+                            exists(/databases/$(database)/documents/published_apps/$(appId)) &&
+                            (get(/databases/$(database)/documents/published_apps/$(appId)).data.status == 'published' || isAdmin());
+
+        allow create: if isGliderMember() &&
+                         isValidId(appId) &&
+                         isValidId(reviewerUid) &&
+                         request.auth.uid == reviewerUid &&
+                         exists(/databases/$(database)/documents/published_apps/$(appId)) &&
+                         get(/databases/$(database)/documents/published_apps/$(appId)).data.status == 'published' &&
+                         incoming().keys().hasAll(['reviewerUid', 'reviewerName', 'rating', 'comment', 'positive', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['reviewerUid', 'reviewerName', 'rating', 'comment', 'positive', 'createdAt', 'updatedAt']) &&
+                         isValidReview(incoming(), reviewerUid);
+
+        allow update: if isGliderMember() &&
+                         isValidId(appId) &&
+                         isValidId(reviewerUid) &&
+                         request.auth.uid == reviewerUid &&
+                         incoming().reviewerUid == existing().reviewerUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['reviewerName', 'rating', 'comment', 'positive', 'updatedAt']) &&
+                         isValidReview(incoming(), reviewerUid);
+
+        allow delete: if isValidId(appId) &&
+                         isValidId(reviewerUid) &&
+                         (request.auth.uid == reviewerUid || isAdmin());
+      }
     }
 
-    // ---- Collection: pending_submissions (APK upload & review queue) ----
+    // ---- Collection: pending_submissions (APK upload restricted to Admin or granted uploadAccess) ----
     match /pending_submissions/{submissionId} {
       allow get: if isSignedIn() &&
                     isValidId(submissionId) &&
@@ -216,7 +271,7 @@ service cloud.firestore {
       allow list: if isSignedIn() &&
                      (existing().submitterUid == request.auth.uid || isAdmin());
 
-      allow create: if isGliderMember() &&
+      allow create: if canUploadApk() &&
                        isValidId(submissionId) &&
                        incoming().submitterUid == request.auth.uid &&
                        incoming().submitterEmail.lower() == request.auth.token.email.lower() &&
@@ -249,7 +304,7 @@ service cloud.firestore {
                             'status', 'reviewNote', 'reviewedByUid', 'reviewedAt', 'updatedAt'
                           ])) ||
                          // Tier 2: Submitter edit metadata ONLY while still pending
-                         (isGliderMember() &&
+                         (canUploadApk() &&
                           existing().submitterUid == request.auth.uid &&
                           existing().status == 'pending' &&
                           incoming().status == 'pending' &&
@@ -271,7 +326,7 @@ service cloud.firestore {
                      );
     }
 
-    // ---- Collection: users (Private member records containing email PII) ----
+    // ---- Collection: users (Private member records containing email PII & admin-controlled uploadAccess) ----
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
       allow list: if isAdmin();
@@ -281,14 +336,15 @@ service cloud.firestore {
                        request.auth.uid == userId &&
                        incoming().uid == request.auth.uid &&
                        incoming().email.lower() == request.auth.token.email.lower() &&
-                       // Prevent self-assigned admin role; only Cloud Functions / trusted admin doc grants admin
+                       // Prevent self-assigned admin role or self-assigned uploadAccess
                        incoming().role == 'member' &&
                        incoming().status == 'active' &&
+                       (!('uploadAccess' in incoming()) || incoming().uploadAccess == false) &&
                        incoming().keys().hasAll([
                          'uid', 'email', 'displayName', 'role', 'status', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'uid', 'email', 'displayName', 'role', 'status',
+                         'uid', 'email', 'displayName', 'role', 'status', 'uploadAccess',
                          'createdAt', 'updatedAt', 'lastSignInAt'
                        ]) &&
                        isValidUserAccount(incoming());
@@ -296,22 +352,23 @@ service cloud.firestore {
       allow update: if isSignedIn() &&
                        isValidId(userId) &&
                        isValidUserAccount(incoming()) && (
-                         // Tier 1: Admin manages member status
+                         // Tier 1: Admin manages member status & uploadAccess
                          (isAdmin() &&
                           incoming().uid == existing().uid &&
                           incoming().email == existing().email &&
                           incoming().role == existing().role &&
                           incoming().createdAt == existing().createdAt &&
                           incoming().diff(existing()).affectedKeys().hasOnly([
-                            'displayName', 'status', 'updatedAt', 'lastSignInAt'
+                            'displayName', 'status', 'uploadAccess', 'updatedAt', 'lastSignInAt'
                           ])) ||
-                         // Tier 2: Owner updates display name / last sign-in timestamp (cannot change role/status)
+                         // Tier 2: Owner updates display name / last sign-in timestamp (cannot change role, status, or uploadAccess)
                          (isGliderMember() &&
                           request.auth.uid == userId &&
                           incoming().uid == existing().uid &&
                           incoming().email == existing().email &&
                           incoming().role == existing().role &&
                           incoming().status == existing().status &&
+                          (!('uploadAccess' in incoming()) || incoming().uploadAccess == existing().get('uploadAccess', false)) &&
                           incoming().createdAt == existing().createdAt &&
                           incoming().diff(existing()).affectedKeys().hasOnly([
                             'displayName', 'updatedAt', 'lastSignInAt'

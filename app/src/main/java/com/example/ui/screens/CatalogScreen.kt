@@ -3,8 +3,6 @@ package com.example.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,9 +29,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.InstallMobile
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -42,14 +43,17 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,15 +75,21 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.AppConfig
+import com.example.data.AppReview
+import com.example.data.DownloadProgressState
 import com.example.data.PublishedApp
+import com.example.data.ReviewSummary
+import com.example.data.SessionProfile
 import com.example.data.UiState
 import com.example.ui.components.ErrorStateCard
 import com.example.ui.components.GliderAppGlyph
 import com.example.ui.components.LoadingStatePanel
 import com.example.ui.components.MonospaceMetadataRow
+import com.example.ui.components.RatingsAndReviewsSection
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.util.Formatters
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -87,14 +97,27 @@ fun CatalogScreen(
     appsState: UiState<List<PublishedApp>>,
     selectedCategory: String,
     searchQuery: String,
+    session: SessionProfile?,
+    downloadStates: Map<String, DownloadProgressState>,
+    reviewSummaries: Map<String, ReviewSummary>,
+    selectedAppReviews: UiState<List<AppReview>>,
+    isSubmittingReview: Boolean,
     onCategorySelected: (String) -> Unit,
     onSearchChanged: (String) -> Unit,
-    onDownloadTriggered: (PublishedApp) -> Unit,
+    onDownloadAndInstall: (PublishedApp) -> Unit,
+    onInstallDownloaded: (PublishedApp) -> Unit,
+    onObserveReviews: (String) -> Unit,
+    onStopObservingReviews: () -> Unit,
+    onSubmitReview: (appId: String, rating: Int, comment: String) -> Unit,
+    onOpenSignIn: () -> Unit,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var selectedApp by remember { mutableStateOf<PublishedApp?>(null) }
+    val canSubmitReview = session != null &&
+        AppConfig.isGliderEmail(session.email) &&
+        session.emailVerified
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -216,6 +239,8 @@ fun CatalogScreen(
                         items(apps, key = { it.id }) { app ->
                             PublishedAppCard(
                                 app = app,
+                                downloadState = downloadStates[app.id],
+                                ratingSummary = reviewSummaries[app.id],
                                 onClick = { selectedApp = app }
                             )
                         }
@@ -230,6 +255,10 @@ fun CatalogScreen(
     }
 
     selectedApp?.let { app ->
+        DisposableEffect(app.id) {
+            onObserveReviews(app.id)
+            onDispose { onStopObservingReviews() }
+        }
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { selectedApp = null },
@@ -238,18 +267,24 @@ fun CatalogScreen(
         ) {
             AppDetailSheetContent(
                 app = app,
-                onDownload = {
-                    onDownloadTriggered(app)
-                    val safeUri = runCatching { Uri.parse(app.downloadUrl) }.getOrNull()
-                    if (safeUri != null && safeUri.scheme.equals("https", ignoreCase = true)) {
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, safeUri))
-                        }.onFailure {
-                            onNotify("No handler available to open download URL.")
-                        }
+                downloadState = downloadStates[app.id],
+                reviewsState = selectedAppReviews,
+                currentUserUid = session?.uid,
+                canSubmitReview = canSubmitReview,
+                isSubmittingReview = isSubmittingReview,
+                onDownloadOrInstall = {
+                    val dl = downloadStates[app.id]
+                    if (dl?.isReadyToInstall == true) {
+                        onInstallDownloaded(app)
                     } else {
-                        onNotify("Invalid download URL scheme.")
+                        onDownloadAndInstall(app)
                     }
+                },
+                onRedownload = { onDownloadAndInstall(app) },
+                onSubmitReview = { rating, comment -> onSubmitReview(app.id, rating, comment) },
+                onRequireSignIn = {
+                    selectedApp = null
+                    onOpenSignIn()
                 },
                 onCopySha = {
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -333,7 +368,7 @@ private fun StoreHeroBanner() {
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "Every APK is reviewed, checksum-verified, and served directly from Firebase Storage.",
+                text = "Tested, reviewed, and ready to install with live progress and community ratings.",
                 style = MaterialTheme.typography.bodySmall.copy(color = Color(0xFFCBD5E1)),
                 modifier = Modifier.fillMaxWidth(0.76f)
             )
@@ -344,6 +379,8 @@ private fun StoreHeroBanner() {
 @Composable
 private fun PublishedAppCard(
     app: PublishedApp,
+    downloadState: DownloadProgressState?,
+    ratingSummary: ReviewSummary?,
     onClick: () -> Unit
 ) {
     Card(
@@ -357,71 +394,127 @@ private fun PublishedAppCard(
         ),
         shape = MaterialTheme.shapes.large
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            GliderAppGlyph(
-                appName = app.appName,
-                packageName = app.packageName,
-                size = 54.dp
-            )
-            Spacer(Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = app.appName,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                GliderAppGlyph(
+                    appName = app.appName,
+                    packageName = app.packageName,
+                    iconUrl = app.iconUrl,
+                    size = 56.dp
                 )
-                Text(
-                    text = "${app.developerName} · ${app.category}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Spacer(Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = app.appName,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${app.developerName} · ${app.category}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (ratingSummary != null && ratingSummary.totalCount > 0) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = String.format(Locale.US, "%.1f", ratingSummary.avgRating),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.Star,
+                                    contentDescription = null,
+                                    tint = Color(0xFFF59E0B),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "v${app.versionName}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = Formatters.fileSize(app.fileSizeBytes),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "${app.downloadCount} dl",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    color = if (downloadState?.isReadyToInstall == true) {
+                        MaterialTheme.colorScheme.tertiaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer
+                    },
+                    contentColor = if (downloadState?.isReadyToInstall == true) {
+                        MaterialTheme.colorScheme.onTertiaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    },
+                    shape = RoundedCornerShape(10.dp)
                 ) {
-                    Text(
-                        text = "v${app.versionName}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = Formatters.fileSize(app.fileSizeBytes),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "${app.downloadCount} dl",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Box(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (downloadState?.isDownloading == true) {
+                            Text(
+                                text = "${downloadState.percent}%",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (downloadState?.isReadyToInstall == true) {
+                                    Icons.Outlined.InstallMobile
+                                } else {
+                                    Icons.Outlined.Download
+                                },
+                                contentDescription = "View install options",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
             }
-            Spacer(Modifier.width(8.dp))
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                shape = RoundedCornerShape(10.dp)
-            ) {
-                Box(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Download,
-                        contentDescription = "View download options",
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+
+            if (downloadState?.isDownloading == true) {
+                LinearProgressIndicator(
+                    progress = { downloadState.percent / 100f },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                )
             }
         }
     }
@@ -483,9 +576,23 @@ private fun EmptyCatalogCard(hasFilter: Boolean) {
 @Composable
 private fun AppDetailSheetContent(
     app: PublishedApp,
-    onDownload: () -> Unit,
+    downloadState: DownloadProgressState?,
+    reviewsState: UiState<List<AppReview>>,
+    currentUserUid: String?,
+    canSubmitReview: Boolean,
+    isSubmittingReview: Boolean,
+    onDownloadOrInstall: () -> Unit,
+    onRedownload: () -> Unit,
+    onSubmitReview: (rating: Int, comment: String) -> Unit,
+    onRequireSignIn: () -> Unit,
     onCopySha: () -> Unit
 ) {
+    val isDownloading = downloadState?.isDownloading == true
+    val isReady = downloadState?.isReadyToInstall == true
+    val summary = remember(reviewsState) {
+        ReviewSummary.from((reviewsState as? UiState.Success)?.data.orEmpty())
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -494,8 +601,14 @@ private fun AppDetailSheetContent(
             .padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Play Store Header
         Row(verticalAlignment = Alignment.CenterVertically) {
-            GliderAppGlyph(appName = app.appName, packageName = app.packageName, size = 64.dp)
+            GliderAppGlyph(
+                appName = app.appName,
+                packageName = app.packageName,
+                iconUrl = app.iconUrl,
+                size = 68.dp
+            )
             Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -524,16 +637,153 @@ private fun AppDetailSheetContent(
             }
         }
 
-        Button(
-            onClick = onDownload,
+        // Play Store Stats Strip
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(50.dp)
-                .testTag("download_apk_button")
+                .clip(MaterialTheme.shapes.medium)
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .padding(vertical = 12.dp, horizontal = 8.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Download APK · ${Formatters.fileSize(app.fileSizeBytes)}")
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = if (summary.totalCount > 0) String.format(Locale.US, "%.1f", summary.avgRating) else "—",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (summary.totalCount > 0) {
+                        Spacer(Modifier.width(2.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.Star,
+                            contentDescription = null,
+                            tint = Color(0xFFF59E0B),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = "${summary.totalCount} reviews",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = Formatters.fileSize(app.fileSizeBytes),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "APK Size",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = "${app.downloadCount}",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Downloads",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // Live Percentage Download & Install Controls
+        if (isDownloading) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.medium)
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Downloading APK…",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "${downloadState!!.percent}%",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { downloadState.percent / 100f },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                )
+                Text(
+                    text = "${Formatters.fileSize(downloadState.bytesRead)} / ${Formatters.fileSize(downloadState.totalBytes)}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    onClick = onDownloadOrInstall,
+                    colors = if (isReady) {
+                        ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.tertiary,
+                            contentColor = MaterialTheme.colorScheme.onTertiary
+                        )
+                    } else {
+                        ButtonDefaults.buttonColors()
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .testTag("download_apk_button")
+                ) {
+                    Icon(
+                        imageVector = if (isReady) Icons.Outlined.InstallMobile else Icons.Outlined.Download,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (isReady) "Install Now" else "Download & Install")
+                }
+                if (isReady) {
+                    OutlinedButton(
+                        onClick = onRedownload,
+                        modifier = Modifier
+                            .height(50.dp)
+                            .testTag("redownload_apk_button")
+                    ) {
+                        Icon(Icons.Outlined.Download, contentDescription = "Re-download", modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+            downloadState?.error?.let { err ->
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
         }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -561,6 +811,17 @@ private fun AppDetailSheetContent(
         )
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        // Real-Time Firestore Ratings & Reviews
+        RatingsAndReviewsSection(
+            appId = app.id,
+            reviewsState = reviewsState,
+            currentUserUid = currentUserUid,
+            canSubmitReview = canSubmitReview,
+            isSubmittingReview = isSubmittingReview,
+            onSubmitReview = onSubmitReview,
+            onRequireSignIn = onRequireSignIn
+        )
 
         Text(
             text = "Package Details",

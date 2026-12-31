@@ -104,6 +104,11 @@ private fun GliderStoreApp(viewModel: GliderViewModel) {
     val appsState by viewModel.filteredApps.collectAsStateWithLifecycle()
     val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val downloadStates by viewModel.downloadStates.collectAsStateWithLifecycle()
+    val reviewSummaries by viewModel.reviewSummaries.collectAsStateWithLifecycle()
+    val selectedAppReviews by viewModel.selectedAppReviews.collectAsStateWithLifecycle()
+    val isSubmittingReview by viewModel.isSubmittingReview.collectAsStateWithLifecycle()
+    val backendHealth by viewModel.backendHealth.collectAsStateWithLifecycle()
     val mySubmissions by viewModel.mySubmissions.collectAsStateWithLifecycle()
     val uploadState by viewModel.uploadState.collectAsStateWithLifecycle()
     val isAdminMode by viewModel.isAdminMode.collectAsStateWithLifecycle()
@@ -124,6 +129,7 @@ private fun GliderStoreApp(viewModel: GliderViewModel) {
         session!!.isServerVerifiedAdmin &&
         AppConfig.isConfiguredAdminEmail(session!!.email)
     val showAdminTab = isVerifiedAdmin && isAdminMode
+    val canUploadApk = session?.canUploadApk == true || isVerifiedAdmin
 
     val destinations = remember(showAdminTab) {
         buildList {
@@ -204,9 +210,19 @@ private fun GliderStoreApp(viewModel: GliderViewModel) {
                             appsState = appsState,
                             selectedCategory = selectedCategory,
                             searchQuery = searchQuery,
+                            session = session,
+                            downloadStates = downloadStates,
+                            reviewSummaries = reviewSummaries,
+                            selectedAppReviews = selectedAppReviews,
+                            isSubmittingReview = isSubmittingReview,
                             onCategorySelected = viewModel::selectCategory,
                             onSearchChanged = viewModel::updateSearchQuery,
-                            onDownloadTriggered = viewModel::recordDownload,
+                            onDownloadAndInstall = { app -> viewModel.downloadAndInstall(context, app) },
+                            onInstallDownloaded = { app -> viewModel.installDownloadedApp(context, app) },
+                            onObserveReviews = viewModel::observeReviewsForApp,
+                            onStopObservingReviews = viewModel::stopObservingReviews,
+                            onSubmitReview = viewModel::submitReview,
+                            onOpenSignIn = { viewModel.selectTab(StoreTab.SUBMIT) },
                             onNotify = viewModel::emitMessage,
                             modifier = Modifier.weight(1f)
                         )
@@ -220,23 +236,29 @@ private fun GliderStoreApp(viewModel: GliderViewModel) {
                         ) {
                             AuthScreen(
                                 otpState = otpState,
+                                backendHealth = backendHealth,
+                                onCheckBackendHealth = viewModel::checkBackendHealth,
                                 onRequestOtp = viewModel::requestOtp,
                                 onVerifyOtp = viewModel::verifyOtp,
                                 onResetOtp = viewModel::resetOtpFlow,
                                 onGoogleSuccess = viewModel::onGoogleSignInSuccess,
                                 onAuthMessage = viewModel::emitMessage,
                                 title = "Member Sign-In Required",
-                                subtitle = "Authenticate with your verified @${AppConfig.ALLOWED_DOMAIN} account to upload APKs for review.",
+                                subtitle = "Authenticate with your verified @${AppConfig.ALLOWED_DOMAIN} account to rate apps or request APK upload access.",
                                 modifier = Modifier.weight(1f)
                             )
                         } else {
                             SubmitScreen(
+                                canUploadApk = canUploadApk,
+                                isVerifiedAdmin = isVerifiedAdmin,
                                 submissionsState = mySubmissions,
                                 uploadState = uploadState,
                                 defaultDeveloperName = currentSession.displayName,
                                 onSubmitApk = viewModel::submitApk,
+                                onPublishDirectAdmin = viewModel::publishDirectAdmin,
                                 onClearUploadStatus = viewModel::clearUploadStatus,
                                 onWithdrawSubmission = viewModel::withdrawSubmission,
+                                onNotify = viewModel::emitMessage,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -254,6 +276,7 @@ private fun GliderStoreApp(viewModel: GliderViewModel) {
                                 onRejectSubmission = viewModel::rejectSubmission,
                                 onToggleAppPublished = viewModel::toggleAppPublished,
                                 onToggleUserStatus = viewModel::toggleUserStatus,
+                                onToggleUserUploadAccess = viewModel::toggleUserUploadAccess,
                                 modifier = Modifier.weight(1f)
                             )
                         } else {
@@ -267,6 +290,8 @@ private fun GliderStoreApp(viewModel: GliderViewModel) {
                             darkTheme = darkTheme,
                             showAdminToggle = isVerifiedAdmin,
                             isAdminMode = isAdminMode,
+                            backendHealth = backendHealth,
+                            onCheckBackendHealth = viewModel::checkBackendHealth,
                             onToggleDarkTheme = viewModel::toggleDarkTheme,
                             onSetAdminMode = viewModel::setAdminMode,
                             onOpenSignIn = { viewModel.selectTab(StoreTab.SUBMIT) },
@@ -278,6 +303,7 @@ private fun GliderStoreApp(viewModel: GliderViewModel) {
                                     viewModel.emitMessage("Signed out.")
                                 }
                             },
+                            onNotify = viewModel::emitMessage,
                             modifier = Modifier.weight(1f)
                         )
                     }

@@ -70,6 +70,7 @@ fun AdminConsoleScreen(
     onRejectSubmission: (submissionId: String, note: String) -> Unit,
     onToggleAppPublished: (PublishedApp) -> Unit,
     onToggleUserStatus: (UserAccount) -> Unit,
+    onToggleUserUploadAccess: (UserAccount) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var sectionIndex by remember { mutableIntStateOf(0) }
@@ -207,7 +208,8 @@ fun AdminConsoleScreen(
                                     AdminUserRow(
                                         user = user,
                                         isBusy = isBusy,
-                                        onToggleStatus = { onToggleUserStatus(user) }
+                                        onToggleStatus = { onToggleUserStatus(user) },
+                                        onToggleUploadAccess = { onToggleUserUploadAccess(user) }
                                     )
                                 }
                             }
@@ -386,7 +388,12 @@ private fun AdminAppRow(
                 .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            GliderAppGlyph(appName = app.appName, packageName = app.packageName, size = 44.dp)
+            GliderAppGlyph(
+                appName = app.appName,
+                packageName = app.packageName,
+                iconUrl = app.iconUrl,
+                size = 44.dp
+            )
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(app.appName, style = MaterialTheme.typography.titleMedium)
@@ -413,7 +420,8 @@ private fun AdminAppRow(
 private fun AdminUserRow(
     user: UserAccount,
     isBusy: Boolean,
-    onToggleStatus: () -> Unit
+    onToggleStatus: () -> Unit,
+    onToggleUploadAccess: () -> Unit
 ) {
     val isActive = user.status == "active"
     Card(
@@ -421,13 +429,13 @@ private fun AdminUserRow(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
         shape = MaterialTheme.shapes.medium
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column {
                 Text(user.email, style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -443,17 +451,47 @@ private fun AdminUserRow(
                         contentColor = if (isActive) MaterialTheme.colorScheme.onTertiaryContainer
                         else MaterialTheme.colorScheme.onErrorContainer
                     )
+                    if (user.uploadAccess) {
+                        StatusPill(
+                            label = "UPLOADER",
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
                 }
             }
             if (user.role != "admin") {
-                OutlinedButton(
-                    onClick = onToggleStatus,
-                    enabled = !isBusy,
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("toggle_user_${user.uid}")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(if (isActive) "Suspend" else "Restore")
+                    Button(
+                        onClick = onToggleUploadAccess,
+                        enabled = !isBusy && isActive,
+                        colors = if (user.uploadAccess) {
+                            ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        } else {
+                            ButtonDefaults.buttonColors()
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("toggle_upload_${user.uid}")
+                    ) {
+                        Text(if (user.uploadAccess) "Revoke Upload" else "Grant Upload", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onToggleStatus,
+                        enabled = !isBusy,
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("toggle_user_${user.uid}")
+                    ) {
+                        Text(if (isActive) "Suspend" else "Restore")
+                    }
                 }
             }
         }

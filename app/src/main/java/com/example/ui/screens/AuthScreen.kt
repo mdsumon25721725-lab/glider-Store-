@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.AlternateEmail
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.MarkEmailRead
+import androidx.compose.material.icons.outlined.NetworkCheck
 import androidx.compose.material.icons.rounded.FlightTakeoff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -54,6 +55,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import com.example.data.AppConfig
+import com.example.data.BackendHealthStatus
 import com.example.data.onGoogleSignInClicked
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.viewmodel.OtpFlowState
@@ -61,6 +63,8 @@ import com.example.viewmodel.OtpFlowState
 @Composable
 fun AuthScreen(
     otpState: OtpFlowState,
+    backendHealth: BackendHealthStatus,
+    onCheckBackendHealth: () -> Unit,
     onRequestOtp: (String) -> Unit,
     onVerifyOtp: (email: String, code: String) -> Unit,
     onResetOtp: () -> Unit,
@@ -360,7 +364,35 @@ fun AuthScreen(
                     }
                 }
 
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
+                TextButton(
+                    onClick = onCheckBackendHealth,
+                    enabled = !backendHealth.checking,
+                    modifier = Modifier.testTag("auth_check_health_button")
+                ) {
+                    if (backendHealth.checking) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Checking Glider Mail server…")
+                    } else {
+                        Icon(Icons.Outlined.NetworkCheck, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Check Glider Mail Connection")
+                    }
+                }
+                if (backendHealth.message.isNotBlank()) {
+                    Text(
+                        text = backendHealth.message,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (backendHealth.reachable && backendHealth.smtpConfigured && backendHealth.hmacConfigured) {
+                            MaterialTheme.colorScheme.tertiary
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
+                        textAlign = TextAlign.Center
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
                 Text(
                     text = "Endpoint: ${AppConfig.functionsBaseUrl}",
                     style = MaterialTheme.typography.labelSmall,

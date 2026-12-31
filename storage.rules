@@ -35,29 +35,44 @@ service firebase.storage {
              ];
     }
 
+    function isValidImageUpload() {
+      return request.resource.size > 0 &&
+             request.resource.size <= 5242880 &&
+             request.resource.contentType.matches('^image/(png|jpeg|webp)$');
+    }
+
     // Default deny everything else
     match /{allPaths=**} {
       allow read, write: if false;
     }
 
     // User APK submissions: strictly owner upload to submissions/{uid}/{submissionId}/app.apk
-    // Max 150 MB, APK content type. Readable by uploader, admin, or authenticated downloaders for approved items.
+    // Max 150 MB, APK content type. Read allowed to admin or owner.
     match /submissions/{uid}/{submissionId}/app.apk {
       allow read: if isAdmin() || (isGliderMember() && request.auth.uid == uid);
       allow create: if isGliderMember() &&
                        request.auth.uid == uid &&
+                       (isAdmin() || request.auth.token.uploadAccess == true) &&
                        submissionId.matches('^[a-zA-Z0-9_\\-]{1,128}$') &&
                        isValidApkUpload();
-      allow update: if false; // APKs are immutable once submitted; create a new submission ID for updates
+      allow update: if false;
       allow delete: if isAdmin() || (isGliderMember() && request.auth.uid == uid);
     }
 
-    // Published catalog binaries copied by admin / Cloud Functions after approval
+    // Published catalog binaries uploaded/copied by admin only
     match /published/{appId}/app.apk {
       allow read: if true;
       allow write: if isAdmin() &&
                       appId.matches('^[a-zA-Z0-9_\\-]{1,128}$') &&
                       (request.resource == null || isValidApkUpload());
+    }
+
+    // Optional published app logo icons uploaded by admin only
+    match /published/{appId}/icon.png {
+      allow read: if true;
+      allow write: if isAdmin() &&
+                      appId.matches('^[a-zA-Z0-9_\\-]{1,128}$') &&
+                      (request.resource == null || isValidImageUpload());
     }
   }
 }

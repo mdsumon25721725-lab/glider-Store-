@@ -45,12 +45,13 @@ class GliderRepository(
             ?: throw IllegalStateException("Unable to retrieve Firebase ID token.")
     }
 
-    // ---- Session & Server-Verified Admin Resolution ----
+    // ---- Session, Server-Verified Admin & Upload Access Resolution ----
 
     suspend fun resolveSessionProfile(user: FirebaseUser): SessionProfile {
         val email = user.email.orEmpty().trim()
         val emailVerified = user.isEmailVerified
         var serverAdmin = false
+        var canUpload = false
         if (AppConfig.isConfiguredAdminEmail(email) && emailVerified) {
             serverAdmin = try {
                 val tokenResult = user.getIdToken(true).await()
@@ -62,7 +63,6 @@ class GliderRepository(
                     if (adminDoc.exists()) {
                         adminDoc.getBoolean("active") == true
                     } else {
-                        // Email claim itself is verified exact match in firestore.rules
                         tokenResult.claims["email_verified"] == true &&
                             AppConfig.isConfiguredAdminEmail(tokenResult.claims["email"] as? String)
                     }
@@ -73,13 +73,27 @@ class GliderRepository(
                 handleFirestoreError(e, OperationType.GET, "admins/${user.uid}")
                 false
             }
+            canUpload = serverAdmin
+        } else if (AppConfig.isGliderEmail(email) && emailVerified) {
+            canUpload = try {
+                val userDoc = db.collection("users").document(user.uid).get().await()
+                userDoc.exists() &&
+                    userDoc.getString("status") == "active" &&
+                    userDoc.getBoolean("uploadAccess") == true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.GET, "users/${user.uid}")
+                false
+            }
         }
         return SessionProfile(
             uid = user.uid,
             email = email,
             emailVerified = emailVerified,
             displayName = user.displayName?.takeIf { it.isNotBlank() } ?: email.substringBefore('@'),
-            isServerVerifiedAdmin = serverAdmin
+            isServerVerifiedAdmin = serverAdmin,
+            canUploadApk = canUpload
         )
     }
 
@@ -105,6 +119,7 @@ class GliderRepository(
                         "displayName" to displayName,
                         "role" to "member",
                         "status" to "active",
+                        "uploadAccess" to false,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp(),
                         "lastSignInAt" to FieldValue.serverTimestamp()
@@ -152,7 +167,101 @@ class GliderRepository(
                 throw error
             }
 
-    // ---- Authenticated Member Submissions ----
+    // ---- Real-Time Ratings & Reviews Subcollection ----
+
+    fun observeAppReviews(appId: String): Flow<List<AppReview>> = flow {
+        if (appId.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "published_apps/$appId/reviews"
+        emitAll(
+            db.collection("published_apps")
+                .document(appId)
+                .collection("reviews")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        AppReview::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L }
+                }
+                .catch { error ->
+                    val fsErr = findFirestoreError(error)
+                    if (fsErr == null && error is CancellationException) throw error
+                    handleFirestoreError(fsErr ?: error, OperationType.LIST, path)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun submitAppReview(
+        appId: String,
+        rating: Int,
+        comment: String
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid
+            ?: return Result.failure(IllegalStateException("Sign in with @${AppConfig.ALLOWED_DOMAIN} to rate & review."))
+        val path = "published_apps/$appId/reviews/$uid"
+        return try {
+            val user = requireSignedInUser()
+            val email = user.email?.trim()?.lowercase().orEmpty()
+            if (!AppConfig.isGliderEmail(email) || !user.isEmailVerified) {
+                return Result.failure(
+                    IllegalStateException("Only verified @${AppConfig.ALLOWED_DOMAIN} accounts can submit reviews.")
+                )
+            }
+            val safeRating = rating.coerceIn(1, 5)
+            val safeComment = comment.trim()
+            require(safeComment.length in 1..1000) { "Write a short comment (1–1000 characters)." }
+            val reviewerName = (user.displayName?.takeIf { it.isNotBlank() }
+                ?: email.substringBefore('@')).take(60).padEnd(2, '_')
+
+            val docRef = db.collection("published_apps")
+                .document(appId)
+                .collection("reviews")
+                .document(uid)
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                docRef.update(
+                    mapOf(
+                        "reviewerName" to reviewerName,
+                        "rating" to safeRating.toLong(),
+                        "comment" to safeComment,
+                        "positive" to (safeRating >= 4),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.set(
+                    mapOf(
+                        "reviewerUid" to uid,
+                        "reviewerName" to reviewerName,
+                        "rating" to safeRating.toLong(),
+                        "comment" to safeComment,
+                        "positive" to (safeRating >= 4),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            recordInternalEvent(
+                eventType = "review_submitted",
+                targetType = "review",
+                targetId = appId,
+                summary = "Rated $appId $safeRating/5 stars"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    // ---- Authenticated Member Submissions (Restricted by uploadAccess) ----
 
     fun observeMySubmissions(uid: String): Flow<List<PendingSubmission>> = flow {
         if (uid.isBlank()) {
@@ -276,6 +385,111 @@ class GliderRepository(
         }
     }
 
+    // ---- Admin Direct Publish (bypass queue after WhatsApp testing) ----
+
+    suspend fun publishDirectAdmin(
+        apkUri: Uri,
+        iconUri: Uri?,
+        parsed: ParsedApkInfo,
+        appName: String,
+        category: String,
+        developerName: String,
+        description: String,
+        releaseNotes: String,
+        onProgress: (transferred: Long, total: Long, stage: String) -> Unit
+    ): Result<String> {
+        val appId = "app_${UUID.randomUUID().toString().replace("-", "").take(20)}"
+        val docPath = "published_apps/$appId"
+        return try {
+            val user = requireSignedInUser()
+            val email = user.email?.trim()?.lowercase().orEmpty()
+            if (!AppConfig.isConfiguredAdminEmail(email) || !user.isEmailVerified) {
+                return Result.failure(IllegalStateException("Administrator privileges required."))
+            }
+
+            val trimmedName = appName.trim()
+            val trimmedDev = developerName.trim()
+            val trimmedDesc = description.trim()
+            val trimmedNotes = releaseNotes.trim()
+            require(trimmedName.length in 2..80) { "App name must be 2–80 characters." }
+            require(trimmedDev.length in 2..80) { "Developer name must be 2–80 characters." }
+            require(trimmedDesc.length in 10..4000) { "Description must be 10–4000 characters." }
+            require(trimmedNotes.length in 1..2000) { "Release notes are required." }
+            require(category in AppConfig.SUBMISSION_CATEGORIES) { "Invalid category." }
+
+            var iconUrl: String? = null
+            if (iconUri != null) {
+                onProgress(0L, parsed.fileSizeBytes, "Uploading app logo…")
+                val iconRef = storage.reference.child("published/$appId/icon.png")
+                val iconMeta = StorageMetadata.Builder()
+                    .setContentType("image/png")
+                    .build()
+                iconRef.putFile(iconUri, iconMeta).await()
+                iconUrl = iconRef.downloadUrl.await().toString()
+            }
+
+            val storagePath = "published/$appId/app.apk"
+            val apkRef = storage.reference.child(storagePath)
+            val apkMeta = StorageMetadata.Builder()
+                .setContentType("application/vnd.android.package-archive")
+                .setCustomMetadata("packageName", parsed.packageName)
+                .setCustomMetadata("versionName", parsed.versionName)
+                .setCustomMetadata("sha256", parsed.sha256)
+                .build()
+
+            onProgress(0L, parsed.fileSizeBytes, "Publishing APK to Firebase Storage…")
+            val task = apkRef.putFile(apkUri, apkMeta)
+            task.addOnProgressListener { snap ->
+                onProgress(
+                    snap.bytesTransferred,
+                    snap.totalByteCount.coerceAtLeast(parsed.fileSizeBytes),
+                    "Publishing APK…"
+                )
+            }
+            task.await()
+
+            val downloadUrl = apkRef.downloadUrl.await().toString()
+            val baseMap = mutableMapOf<String, Any>(
+                "appName" to trimmedName,
+                "packageName" to parsed.packageName,
+                "versionName" to parsed.versionName,
+                "versionCode" to parsed.versionCode,
+                "category" to category,
+                "description" to trimmedDesc,
+                "releaseNotes" to trimmedNotes,
+                "developerName" to trimmedDev,
+                "publisherUid" to user.uid,
+                "storagePath" to storagePath,
+                "downloadUrl" to downloadUrl,
+                "sha256" to parsed.sha256,
+                "fileSizeBytes" to parsed.fileSizeBytes,
+                "minSdk" to parsed.minSdk,
+                "downloadCount" to 0L,
+                "status" to "published",
+                "sourceSubmissionId" to appId,
+                "publishedAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (iconUrl != null) {
+                baseMap["iconUrl"] = iconUrl
+            }
+            db.collection("published_apps").document(appId).set(baseMap).await()
+
+            recordInternalEvent(
+                eventType = "app_published",
+                targetType = "app",
+                targetId = appId,
+                summary = "Admin published $trimmedName v${parsed.versionName}"
+            )
+            Result.success(appId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deletePendingSubmission(submission: PendingSubmission): Result<Unit> {
         val docPath = "pending_submissions/${submission.id}"
         return try {
@@ -345,7 +559,6 @@ class GliderRepository(
         val safeTargetId = targetId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { user.uid }.take(128)
         val safeSummary = summary.trim().take(400).ifBlank { eventType }
 
-        // Prefer server-side event recording via Cloud Functions; fallback to rule-enforced Firestore create
         val token = runCatching { user.getIdToken(false).await().token }.getOrNull()
         if (!token.isNullOrBlank()) {
             val fnResult = functionsClient.recordEvent(
@@ -376,7 +589,6 @@ class GliderRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // Do not surface internal event logging failures to regular UI
             Log.w("GliderStore", "Activity write skipped: ${e.localizedMessage}")
             handleFirestoreError(e, OperationType.CREATE, path)
         }
@@ -490,6 +702,32 @@ class GliderRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            Result.failure(e)
+        }
+
+    suspend fun setUserUploadAccessAdmin(userId: String, uploadAccess: Boolean): Result<Unit> =
+        try {
+            val token = requireIdToken()
+            val fnRes = functionsClient.setUserUploadAccess(token, userId, uploadAccess)
+            if (fnRes.isSuccess) return fnRes
+            // If Cloud Function isn't deployed, still enforce strictly via Firestore admin security rules
+            db.collection("users").document(userId).update(
+                mapOf(
+                    "uploadAccess" to uploadAccess,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            recordInternalEvent(
+                eventType = "user_upload_access_updated",
+                targetType = "user",
+                targetId = userId,
+                summary = "${if (uploadAccess) "Granted" else "Revoked"} upload access for $userId"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "users/$userId")
             Result.failure(e)
         }
 

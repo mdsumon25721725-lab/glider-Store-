@@ -8,6 +8,11 @@ object AppConfig {
     const val ADMIN_EMAIL = "mdsumon25721725@glider.top"
     const val MAX_APK_BYTES: Long = 157_286_400L // 150 MB
 
+    // Admin review / upload access contact (WhatsApp)
+    const val UPLOAD_ACCESS_WHATSAPP_DISPLAY = "01753062886"
+    const val UPLOAD_ACCESS_WHATSAPP_INTL = "+8801753062886"
+    const val UPLOAD_ACCESS_WHATSAPP_DIGITS = "8801753062886"
+
     val CATEGORIES = listOf(
         "All",
         "Productivity",
@@ -38,4 +43,9 @@ object AppConfig {
 
     fun isConfiguredAdminEmail(email: String?): Boolean =
         email?.trim()?.equals(ADMIN_EMAIL, ignoreCase = true) == true
+
+    fun whatsappDeepLink(prefilledText: String = "Assalamu Alaikum, I want to request upload access / submit my app for testing on Glider Store."): String {
+        val encoded = java.net.URLEncoder.encode(prefilledText, "UTF-8")
+        return "https://wa.me/$UPLOAD_ACCESS_WHATSAPP_DIGITS?text=$encoded"
+    }
 }

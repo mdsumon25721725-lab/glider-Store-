@@ -147,10 +147,12 @@ async function writeAuditLog(params: {
     | "submission_rejected"
     | "app_published"
     | "app_unpublished"
-    | "user_status_updated";
+    | "user_status_updated"
+    | "user_upload_access_updated"
+    | "review_submitted";
   actorUid: string;
   actorEmail: string;
-  targetType: "session" | "submission" | "app" | "user";
+  targetType: "session" | "submission" | "app" | "user" | "review";
   targetId: string;
   summary: string;
 }): Promise<void> {
@@ -171,6 +173,27 @@ class HttpError extends Error {
     super(message);
   }
 }
+
+// ---- 0. GET /health (Connectivity & Glider Mail config status without exposing secrets) ----
+export const health = onRequest({ region: "us-central1" }, async (req, res) => {
+  if (applyCors(req, res)) return;
+  const smtpConfigured = Boolean(
+    process.env.GLIDER_SMTP_HOST &&
+      process.env.GLIDER_SMTP_USER &&
+      process.env.GLIDER_SMTP_PASS
+  );
+  const hmacConfigured = Boolean(
+    process.env.GLIDER_OTP_HMAC_SECRET && process.env.GLIDER_OTP_HMAC_SECRET.length >= 16
+  );
+  res.status(200).json({
+    ok: true,
+    project: "gen-lang-client-0675218252",
+    allowedDomain: ALLOWED_DOMAIN,
+    databaseId: DATABASE_ID,
+    smtpConfigured,
+    hmacConfigured,
+  });
+});
 
 // ---- 1. POST /requestOtp ----
 export const requestOtp = onRequest({ region: "us-central1" }, async (req, res) => {
@@ -336,13 +359,9 @@ export const verifyOtp = onRequest({ region: "us-central1" }, async (req, res) =
     }
 
     const isAdmin = email === ADMIN_EMAIL;
-    await auth.setCustomUserClaims(userRecord.uid, {
-      gliderMember: true,
-      admin: isAdmin,
-    });
-
     const userRef = db.collection("users").doc(userRecord.uid);
     const userDoc = await userRef.get();
+    let uploadAccess = isAdmin;
     if (!userDoc.exists) {
       await userRef.set({
         uid: userRecord.uid,
@@ -350,21 +369,30 @@ export const verifyOtp = onRequest({ region: "us-central1" }, async (req, res) =
         displayName: userRecord.displayName || email.split("@")[0],
         role: isAdmin ? "admin" : "member",
         status: "active",
+        uploadAccess: isAdmin,
         createdAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp(),
         lastSignInAt: FieldValue.serverTimestamp(),
       });
     } else {
-      if (userDoc.data()?.status === "suspended") {
+      const existingData = userDoc.data() || {};
+      if (existingData.status === "suspended") {
         res.status(403).json({ error: "This account has been suspended by an administrator." });
         return;
       }
+      uploadAccess = isAdmin || existingData.uploadAccess === true;
       await userRef.update({
         role: isAdmin ? "admin" : "member",
         updatedAt: FieldValue.serverTimestamp(),
         lastSignInAt: FieldValue.serverTimestamp(),
       });
     }
+
+    await auth.setCustomUserClaims(userRecord.uid, {
+      gliderMember: true,
+      admin: isAdmin,
+      uploadAccess,
+    });
 
     if (isAdmin) {
       await db.collection("admins").doc(userRecord.uid).set(
@@ -380,6 +408,7 @@ export const verifyOtp = onRequest({ region: "us-central1" }, async (req, res) =
     const customToken = await auth.createCustomToken(userRecord.uid, {
       gliderMember: true,
       admin: isAdmin,
+      uploadAccess,
     });
 
     await writeAuditLog({
@@ -396,6 +425,7 @@ export const verifyOtp = onRequest({ region: "us-central1" }, async (req, res) =
       uid: userRecord.uid,
       email,
       isAdmin,
+      uploadAccess,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "OTP verification failed.";
@@ -666,7 +696,65 @@ export const setUserStatus = onRequest({ region: "us-central1" }, async (req, re
   }
 });
 
-// ---- 7. POST /recordEvent (Authenticated @glider.top server-side audit write) ----
+// ---- 7. POST /setUserUploadAccess (Admin Only) ----
+export const setUserUploadAccess = onRequest({ region: "us-central1" }, async (req, res) => {
+  if (applyCors(req, res)) return;
+  if (req.method !== "POST") {
+    res.status(405).json({ error: "Method not allowed. Use POST." });
+    return;
+  }
+
+  try {
+    const adminToken = await requireAdminUser(req);
+    const userId = typeof req.body?.userId === "string" ? req.body.userId.trim() : "";
+    const uploadAccess = req.body?.uploadAccess === true;
+
+    if (!SAFE_ID_REGEX.test(userId)) {
+      res.status(400).json({ error: "Invalid userId." });
+      return;
+    }
+
+    const targetRef = db.collection("users").doc(userId);
+    const snap = await targetRef.get();
+    if (!snap.exists) {
+      res.status(404).json({ error: "User record not found." });
+      return;
+    }
+    const existingData = snap.data() || {};
+    const targetIsAdmin = existingData.role === "admin";
+
+    await targetRef.update({
+      uploadAccess: targetIsAdmin ? true : uploadAccess,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    await auth.setCustomUserClaims(userId, {
+      gliderMember: true,
+      admin: targetIsAdmin,
+      uploadAccess: targetIsAdmin ? true : uploadAccess,
+    });
+
+    await writeAuditLog({
+      eventType: "user_upload_access_updated",
+      actorUid: adminToken.uid,
+      actorEmail: String(adminToken.email),
+      targetType: "user",
+      targetId: userId,
+      summary: `${uploadAccess ? "Granted" : "Revoked"} upload access for ${existingData.email || userId}`,
+    });
+
+    res.status(200).json({ updated: true, userId, uploadAccess: targetIsAdmin ? true : uploadAccess });
+  } catch (err) {
+    if (err instanceof HttpError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({
+      error: err instanceof Error ? err.message : "Failed to update upload access.",
+    });
+  }
+});
+
+// ---- 8. POST /recordEvent (Authenticated @glider.top server-side audit write) ----
 export const recordEvent = onRequest({ region: "us-central1" }, async (req, res) => {
   if (applyCors(req, res)) return;
   if (req.method !== "POST") {
@@ -681,8 +769,14 @@ export const recordEvent = onRequest({ region: "us-central1" }, async (req, res)
     const targetId = typeof req.body?.targetId === "string" ? req.body.targetId.trim() : "";
     const summary = typeof req.body?.summary === "string" ? req.body.summary.trim() : "";
 
-    const allowedClientEvents = ["sign_in", "sign_out", "apk_submitted", "apk_downloaded"];
-    const allowedTargets = ["session", "submission", "app", "user"];
+    const allowedClientEvents = [
+      "sign_in",
+      "sign_out",
+      "apk_submitted",
+      "apk_downloaded",
+      "review_submitted",
+    ];
+    const allowedTargets = ["session", "submission", "app", "user", "review"];
     if (
       !allowedClientEvents.includes(eventType) ||
       !allowedTargets.includes(targetType) ||

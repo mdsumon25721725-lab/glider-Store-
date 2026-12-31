@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -22,11 +23,14 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Android
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -38,6 +42,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -48,9 +53,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.data.ApkInspector
 import com.example.data.AppConfig
 import com.example.data.ParsedApkInfo
@@ -61,6 +69,7 @@ import com.example.ui.components.ErrorStateCard
 import com.example.ui.components.LoadingStatePanel
 import com.example.ui.components.MonospaceMetadataRow
 import com.example.ui.components.StatusPill
+import com.example.ui.components.WhatsAppUploadAccessCard
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.PendingAmber
 import com.example.ui.theme.PendingContainerDark
@@ -69,6 +78,8 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun SubmitScreen(
+    canUploadApk: Boolean,
+    isVerifiedAdmin: Boolean,
     submissionsState: UiState<List<PendingSubmission>>,
     uploadState: UploadProgressState,
     defaultDeveloperName: String,
@@ -81,17 +92,83 @@ fun SubmitScreen(
         description: String,
         releaseNotes: String
     ) -> Unit,
+    onPublishDirectAdmin: (
+        apkUri: Uri,
+        iconUri: Uri?,
+        parsed: ParsedApkInfo,
+        appName: String,
+        category: String,
+        developerName: String,
+        description: String,
+        releaseNotes: String
+    ) -> Unit,
     onClearUploadStatus: () -> Unit,
     onWithdrawSubmission: (PendingSubmission) -> Unit,
+    onNotify: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    if (!canUploadApk && !isVerifiedAdmin) {
+        Box(
+            modifier = modifier.fillMaxSize(),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 720.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                item(key = "locked_header") {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        ),
+                        shape = MaterialTheme.shapes.large
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(32.dp)
+                            )
+                            Text(
+                                text = "Upload Access Required",
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Everyone can browse, download, rate, and review apps on Glider Store. To upload your APK, contact the owner on WhatsApp below. After manual testing, your app will be published or upload access will be enabled on your @${AppConfig.ALLOWED_DOMAIN} account.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                item(key = "whatsapp_card") {
+                    WhatsAppUploadAccessCard(onNotify = onNotify)
+                }
+            }
+        }
+        return
+    }
+
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     var selectedUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedIconUri by remember { mutableStateOf<Uri?>(null) }
     var parsedApk by remember { mutableStateOf<ParsedApkInfo?>(null) }
     var inspectError by remember { mutableStateOf<String?>(null) }
     var isInspecting by remember { mutableStateOf(false) }
+    var directPublish by remember(isVerifiedAdmin) { mutableStateOf(isVerifiedAdmin) }
 
     var appName by remember { mutableStateOf("") }
     var developerName by remember(defaultDeveloperName) { mutableStateOf(defaultDeveloperName) }
@@ -121,6 +198,14 @@ fun SubmitScreen(
         }
     }
 
+    val iconPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            selectedIconUri = uri
+        }
+    }
+
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
@@ -135,13 +220,17 @@ fun SubmitScreen(
             item(key = "header") {
                 Column {
                     Text(
-                        text = "Submit an APK",
+                        text = if (isVerifiedAdmin && directPublish) "Publish App to Store" else "Submit an APK",
                         style = MaterialTheme.typography.headlineLarge,
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Uploads go directly to Firebase Storage and enter the review queue before appearing in the catalog.",
+                        text = if (isVerifiedAdmin && directPublish) {
+                            "Upload tested APK & optional app logo directly to the live Glider Store catalog."
+                        } else {
+                            "Uploads go directly to Firebase Storage and enter the review queue before appearing in the catalog."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -162,6 +251,35 @@ fun SubmitScreen(
                             .padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        if (isVerifiedAdmin) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(MaterialTheme.shapes.medium)
+                                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f))
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Publish Directly to Store",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Admin mode: skip review queue after WhatsApp testing",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = directPublish,
+                                    onCheckedChange = { directPublish = it },
+                                    modifier = Modifier.testTag("direct_publish_switch")
+                                )
+                            }
+                        }
+
                         OutlinedButton(
                             onClick = {
                                 apkPicker.launch(
@@ -190,6 +308,56 @@ fun SubmitScreen(
                                     else -> "Select .apk File"
                                 }
                             )
+                        }
+
+                        if (isVerifiedAdmin && directPublish) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(56.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                        .border(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.outlineVariant,
+                                            RoundedCornerShape(14.dp)
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (selectedIconUri != null) {
+                                        AsyncImage(
+                                            model = selectedIconUri,
+                                            contentDescription = "Selected app logo",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Image,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        iconPicker.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                    enabled = !uploadState.isUploading,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("pick_app_icon_button")
+                                ) {
+                                    Text(if (selectedIconUri != null) "Change App Logo" else "Add App Logo (Optional)")
+                                }
+                            }
                         }
 
                         AnimatedVisibility(visible = inspectError != null) {
@@ -313,6 +481,9 @@ fun SubmitScreen(
                         )
 
                         AnimatedVisibility(visible = uploadState.isUploading) {
+                            val pct = if (uploadState.totalBytes > 0L) {
+                                ((uploadState.bytesTransferred * 100L) / uploadState.totalBytes).toInt().coerceIn(0, 100)
+                            } else 0
                             Column(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -321,11 +492,24 @@ fun SubmitScreen(
                                     progress = { uploadState.fraction },
                                     modifier = Modifier.fillMaxWidth()
                                 )
-                                Text(
-                                    text = "${uploadState.statusLabel} (${Formatters.fileSize(uploadState.bytesTransferred)} / ${Formatters.fileSize(uploadState.totalBytes)})",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "${uploadState.statusLabel} (${Formatters.fileSize(uploadState.bytesTransferred)} / ${Formatters.fileSize(uploadState.totalBytes)})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = "$pct%",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
                         }
 
@@ -356,7 +540,7 @@ fun SubmitScreen(
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    text = "Uploaded to queue (${uploadState.submittedId}).",
+                                    text = "${uploadState.statusLabel} (${uploadState.submittedId}).",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onTertiaryContainer
                                 )
@@ -375,15 +559,28 @@ fun SubmitScreen(
                             onClick = {
                                 val uri = selectedUri ?: return@Button
                                 val parsed = parsedApk ?: return@Button
-                                onSubmitApk(
-                                    uri,
-                                    parsed,
-                                    appName,
-                                    category,
-                                    developerName,
-                                    description,
-                                    releaseNotes
-                                )
+                                if (isVerifiedAdmin && directPublish) {
+                                    onPublishDirectAdmin(
+                                        uri,
+                                        selectedIconUri,
+                                        parsed,
+                                        appName,
+                                        category,
+                                        developerName,
+                                        description,
+                                        releaseNotes
+                                    )
+                                } else {
+                                    onSubmitApk(
+                                        uri,
+                                        parsed,
+                                        appName,
+                                        category,
+                                        developerName,
+                                        description,
+                                        releaseNotes
+                                    )
+                                }
                             },
                             enabled = canSubmit,
                             modifier = Modifier
@@ -397,7 +594,7 @@ fun SubmitScreen(
                                 modifier = Modifier.size(20.dp)
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text("Upload for Review")
+                            Text(if (isVerifiedAdmin && directPublish) "Publish Live Now" else "Upload for Review")
                         }
                     }
                 }
