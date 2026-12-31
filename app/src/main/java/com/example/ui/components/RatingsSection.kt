@@ -60,7 +60,7 @@ fun RatingsAndReviewsSection(
     modifier: Modifier = Modifier
 ) {
     val reviews = (reviewsState as? UiState.Success)?.data.orEmpty()
-    val summary = remember(reviews) { ReviewSummary.from(reviews) }
+    val summary = remember(reviews) { ReviewSummary.fromReviews(reviews) }
     val myExistingReview = remember(reviews, currentUserUid) {
         if (currentUserUid == null) null else reviews.firstOrNull { it.reviewerUid == currentUserUid }
     }
@@ -145,7 +145,7 @@ fun RatingsAndReviewsSection(
                             .padding(14.dp)
                     ) {
                         Text(
-                            text = "No ratings yet. Be the first verified @${AppConfig.ALLOWED_DOMAIN} member to review this app.",
+                            text = "No ratings yet. Be the first to review this app.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -250,7 +250,7 @@ fun RatingsAndReviewsSection(
 
                 if (!canSubmitReview) {
                     Text(
-                        text = "Sign in with a verified @${AppConfig.ALLOWED_DOMAIN} account to post a rating and comment.",
+                        text = "Sign in with Google to post a rating and comment.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

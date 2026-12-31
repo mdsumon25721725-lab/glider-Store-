@@ -79,7 +79,6 @@ import com.example.data.AppReview
 import com.example.data.DownloadProgressState
 import com.example.data.PublishedApp
 import com.example.data.ReviewSummary
-import com.example.data.SessionProfile
 import com.example.data.UiState
 import com.example.ui.components.ErrorStateCard
 import com.example.ui.components.GliderAppGlyph
@@ -97,7 +96,7 @@ fun CatalogScreen(
     appsState: UiState<List<PublishedApp>>,
     selectedCategory: String,
     searchQuery: String,
-    session: SessionProfile?,
+    currentUserUid: String?,
     downloadStates: Map<String, DownloadProgressState>,
     reviewSummaries: Map<String, ReviewSummary>,
     selectedAppReviews: UiState<List<AppReview>>,
@@ -115,9 +114,7 @@ fun CatalogScreen(
 ) {
     val context = LocalContext.current
     var selectedApp by remember { mutableStateOf<PublishedApp?>(null) }
-    val canSubmitReview = session != null &&
-        AppConfig.isGliderEmail(session.email) &&
-        session.emailVerified
+    val canSubmitReview = currentUserUid != null
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -269,7 +266,7 @@ fun CatalogScreen(
                 app = app,
                 downloadState = downloadStates[app.id],
                 reviewsState = selectedAppReviews,
-                currentUserUid = session?.uid,
+                currentUserUid = currentUserUid,
                 canSubmitReview = canSubmitReview,
                 isSubmittingReview = isSubmittingReview,
                 onDownloadOrInstall = {
@@ -590,7 +587,7 @@ private fun AppDetailSheetContent(
     val isDownloading = downloadState?.isDownloading == true
     val isReady = downloadState?.isReadyToInstall == true
     val summary = remember(reviewsState) {
-        ReviewSummary.from((reviewsState as? UiState.Success)?.data.orEmpty())
+        ReviewSummary.fromReviews((reviewsState as? UiState.Success)?.data.orEmpty())
     }
 
     Column(
@@ -629,7 +626,7 @@ private fun AppDetailSheetContent(
                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                     StatusPill(
-                        label = "VERIFIED",
+                        label = app.fileType.uppercase(),
                         containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                         contentColor = MaterialTheme.colorScheme.onTertiaryContainer
                     )
@@ -764,7 +761,15 @@ private fun AppDetailSheetContent(
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text(if (isReady) "Install Now" else "Download & Install")
+                    val isZip = app.fileType.equals("zip", ignoreCase = true)
+                    Text(
+                        when {
+                            isReady && isZip -> "Open ZIP"
+                            isReady -> "Install Now"
+                            isZip -> "Download ZIP"
+                            else -> "Download & Install"
+                        }
+                    )
                 }
                 if (isReady) {
                     OutlinedButton(

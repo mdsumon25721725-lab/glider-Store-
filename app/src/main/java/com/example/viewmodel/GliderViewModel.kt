@@ -5,20 +5,17 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ApkDownloader
-import com.example.data.AppConfig
+import com.example.data.AppPreferences
 import com.example.data.AppReview
-import com.example.data.AuditLogRecord
-import com.example.data.BackendHealthStatus
 import com.example.data.DownloadProgressState
+import com.example.data.DownloadStatus
 import com.example.data.GliderRepository
-import com.example.data.ParsedApkInfo
-import com.example.data.PendingSubmission
+import com.example.data.ParsedPackageInfo
 import com.example.data.PublishedApp
 import com.example.data.ReviewSummary
-import com.example.data.SessionProfile
 import com.example.data.UiState
 import com.example.data.UploadProgressState
-import com.example.data.UserAccount
+import com.example.data.UserProfile
 import com.example.data.friendlyFirebaseError
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.CancellationException
@@ -36,34 +33,35 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
 import java.io.File
 
 enum class StoreTab {
     CATALOG,
-    SUBMIT,
-    ADMIN,
-    SETTINGS
+    UPLOAD,
+    PROFILE
 }
 
-sealed interface OtpFlowState {
-    data object Idle : OtpFlowState
-    data object RequestingOtp : OtpFlowState
-    data class CodeSent(val email: String, val expiresInSeconds: Int) : OtpFlowState
-    data class VerifyingOtp(val email: String) : OtpFlowState
-    data class Error(val message: String, val email: String) : OtpFlowState
+sealed interface LaunchStage {
+    data object Splash : LaunchStage
+    data object SecurityPrompt : LaunchStage
+    data object Locked : LaunchStage
+    data object Unlocked : LaunchStage
 }
 
 class GliderViewModel(
     private val repository: GliderRepository,
+    private val preferences: AppPreferences,
     private val auth: FirebaseAuth? = repository.firebaseAuth
 ) : ViewModel() {
 
-    private val _session = MutableStateFlow<SessionProfile?>(null)
-    val session: StateFlow<SessionProfile?> = _session.asStateFlow()
+    private val _launchStage = MutableStateFlow<LaunchStage>(LaunchStage.Splash)
+    val launchStage: StateFlow<LaunchStage> = _launchStage.asStateFlow()
 
-    private val _otpState = MutableStateFlow<OtpFlowState>(OtpFlowState.Idle)
-    val otpState: StateFlow<OtpFlowState> = _otpState.asStateFlow()
+    private val _lockEnabled = MutableStateFlow(preferences.lockEnabled)
+    val lockEnabled: StateFlow<Boolean> = _lockEnabled.asStateFlow()
+
+    private val _darkTheme = MutableStateFlow(preferences.darkTheme)
+    val darkTheme: StateFlow<Boolean> = _darkTheme.asStateFlow()
 
     private val _activeTab = MutableStateFlow(StoreTab.CATALOG)
     val activeTab: StateFlow<StoreTab> = _activeTab.asStateFlow()
@@ -74,11 +72,14 @@ class GliderViewModel(
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
-    private val _isAdminMode = MutableStateFlow(false)
-    val isAdminMode: StateFlow<Boolean> = _isAdminMode.asStateFlow()
+    private val _userProfile = MutableStateFlow<UserProfile?>(null)
+    val userProfile: StateFlow<UserProfile?> = _userProfile.asStateFlow()
 
-    private val _darkTheme = MutableStateFlow(true)
-    val darkTheme: StateFlow<Boolean> = _darkTheme.asStateFlow()
+    private val _profileSaving = MutableStateFlow(false)
+    val profileSaving: StateFlow<Boolean> = _profileSaving.asStateFlow()
+
+    private val _myApps = MutableStateFlow<UiState<List<PublishedApp>>>(UiState.Success(emptyList()))
+    val myApps: StateFlow<UiState<List<PublishedApp>>> = _myApps.asStateFlow()
 
     private val _uploadState = MutableStateFlow(UploadProgressState())
     val uploadState: StateFlow<UploadProgressState> = _uploadState.asStateFlow()
@@ -95,16 +96,10 @@ class GliderViewModel(
     private val _isSubmittingReview = MutableStateFlow(false)
     val isSubmittingReview: StateFlow<Boolean> = _isSubmittingReview.asStateFlow()
 
-    private val _backendHealth = MutableStateFlow(BackendHealthStatus())
-    val backendHealth: StateFlow<BackendHealthStatus> = _backendHealth.asStateFlow()
-
-    private val _adminActionBusy = MutableStateFlow(false)
-    val adminActionBusy: StateFlow<Boolean> = _adminActionBusy.asStateFlow()
-
-    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 6)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
-    // Public catalog stream (approved published_apps only)
+    // Real-time public catalog (all uploaded APKs & ZIPs)
     private val rawPublishedApps: StateFlow<UiState<List<PublishedApp>>> =
         repository.observePublishedApps()
             .map<List<PublishedApp>, UiState<List<PublishedApp>>> { UiState.Success(it) }
@@ -132,7 +127,8 @@ class GliderViewModel(
                     val queryMatch = q.isBlank() ||
                         app.appName.lowercase().contains(q) ||
                         app.packageName.lowercase().contains(q) ||
-                        app.developerName.lowercase().contains(q)
+                        app.developerName.lowercase().contains(q) ||
+                        app.fileName.lowercase().contains(q)
                     catMatch && queryMatch
                 }
                 UiState.Success(filtered)
@@ -145,38 +141,21 @@ class GliderViewModel(
         initialValue = UiState.Loading
     )
 
-    private val _mySubmissions = MutableStateFlow<UiState<List<PendingSubmission>>>(UiState.Loading)
-    val mySubmissions: StateFlow<UiState<List<PendingSubmission>>> = _mySubmissions.asStateFlow()
-
-    private val _adminSubmissions = MutableStateFlow<UiState<List<PendingSubmission>>>(UiState.Loading)
-    val adminSubmissions: StateFlow<UiState<List<PendingSubmission>>> = _adminSubmissions.asStateFlow()
-
-    private val _adminAllApps = MutableStateFlow<UiState<List<PublishedApp>>>(UiState.Loading)
-    val adminAllApps: StateFlow<UiState<List<PublishedApp>>> = _adminAllApps.asStateFlow()
-
-    private val _adminUsers = MutableStateFlow<UiState<List<UserAccount>>>(UiState.Loading)
-    val adminUsers: StateFlow<UiState<List<UserAccount>>> = _adminUsers.asStateFlow()
-
-    private val _adminAuditLogs = MutableStateFlow<UiState<List<AuditLogRecord>>>(UiState.Loading)
-    val adminAuditLogs: StateFlow<UiState<List<AuditLogRecord>>> = _adminAuditLogs.asStateFlow()
-
     private var userStreamsJob: Job? = null
-    private var adminStreamsJob: Job? = null
     private var reviewsJob: Job? = null
 
     private val authListener = FirebaseAuth.AuthStateListener { firebaseAuth ->
         val user = firebaseAuth.currentUser
         if (user == null) {
-            clearSessionState()
+            userStreamsJob?.cancel()
+            userStreamsJob = null
+            _userProfile.value = null
+            _myApps.value = UiState.Success(emptyList())
         } else {
             viewModelScope.launch {
-                val profile = repository.resolveSessionProfile(user)
-                _session.value = profile
-                if (AppConfig.isGliderEmail(profile.email) && profile.emailVerified) {
-                    repository.ensureMemberProfile(user)
-                    startMemberStreams(profile.uid)
-                }
+                repository.ensureUserProfile(user)
             }
+            startUserStreams(user.uid, user)
         }
     }
 
@@ -187,14 +166,60 @@ class GliderViewModel(
     override fun onCleared() {
         super.onCleared()
         auth?.removeAuthStateListener(authListener)
-        stopAllStreams()
+        userStreamsJob?.cancel()
+        reviewsJob?.cancel()
+    }
+
+    // ---- Animated Launch Splash & Optional Biometric Lock ----
+
+    fun onSplashFinished(deviceLockAvailable: Boolean) {
+        if (_launchStage.value != LaunchStage.Splash) return
+        when {
+            preferences.lockEnabled && deviceLockAvailable -> {
+                _launchStage.value = LaunchStage.Locked
+            }
+            !preferences.lockPromptSeen && deviceLockAvailable -> {
+                _launchStage.value = LaunchStage.SecurityPrompt
+            }
+            else -> {
+                _launchStage.value = LaunchStage.Unlocked
+            }
+        }
+    }
+
+    fun enableLockAndUnlock() {
+        preferences.lockEnabled = true
+        preferences.lockPromptSeen = true
+        _lockEnabled.value = true
+        _launchStage.value = LaunchStage.Unlocked
+        _messages.tryEmit("Security lock enabled.")
+    }
+
+    fun skipLockSetup() {
+        preferences.lockEnabled = false
+        preferences.lockPromptSeen = true
+        _lockEnabled.value = false
+        _launchStage.value = LaunchStage.Unlocked
+    }
+
+    fun onBiometricUnlocked() {
+        _launchStage.value = LaunchStage.Unlocked
+    }
+
+    fun setLockEnabled(enabled: Boolean) {
+        preferences.lockEnabled = enabled
+        preferences.lockPromptSeen = true
+        _lockEnabled.value = enabled
+        _messages.tryEmit(if (enabled) "App lock turned on." else "App lock turned off.")
+    }
+
+    fun toggleDarkTheme() {
+        val next = !_darkTheme.value
+        preferences.darkTheme = next
+        _darkTheme.value = next
     }
 
     fun selectTab(tab: StoreTab) {
-        if (tab == StoreTab.ADMIN && !canAccessAdminMode()) {
-            _activeTab.value = StoreTab.CATALOG
-            return
-        }
         _activeTab.value = tab
     }
 
@@ -206,153 +231,193 @@ class GliderViewModel(
         _searchQuery.value = query
     }
 
-    fun toggleDarkTheme() {
-        _darkTheme.value = !_darkTheme.value
+    fun emitMessage(message: String) {
+        _messages.tryEmit(message)
     }
 
-    fun canAccessAdminMode(): Boolean {
-        val s = _session.value ?: return false
-        return s.isServerVerifiedAdmin && AppConfig.isConfiguredAdminEmail(s.email)
-    }
+    // ---- Sign-In & Editable Profile ----
 
-    fun canUploadApk(): Boolean {
-        val s = _session.value ?: return false
-        return s.canUploadApk || canAccessAdminMode()
-    }
-
-    fun setAdminMode(enabled: Boolean) {
-        if (!canAccessAdminMode()) {
-            _isAdminMode.value = false
-            return
+    fun onGoogleSignInSuccess() {
+        val user = auth?.currentUser ?: return
+        viewModelScope.launch {
+            repository.ensureUserProfile(user)
+            startUserStreams(user.uid, user)
+            _messages.tryEmit("Signed in as ${user.displayName ?: user.email ?: "User"}")
         }
-        _isAdminMode.value = enabled
-        if (enabled) {
-            startAdminStreams()
-        } else {
-            stopAdminStreams()
-            if (_activeTab.value == StoreTab.ADMIN) {
+    }
+
+    fun saveProfile(displayName: String, bio: String, newPhotoUri: Uri?) {
+        viewModelScope.launch {
+            _profileSaving.value = true
+            repository.updateProfile(displayName, bio, newPhotoUri)
+                .onSuccess { updated ->
+                    _userProfile.value = updated
+                    _messages.tryEmit("Profile updated.")
+                }
+                .onFailure { err ->
+                    _messages.tryEmit(friendlyFirebaseError(err))
+                }
+            _profileSaving.value = false
+        }
+    }
+
+    // ---- Direct Real-Time Upload (APK / ZIP) ----
+
+    fun publishPackage(
+        fileUri: Uri,
+        iconUri: Uri?,
+        parsed: ParsedPackageInfo,
+        appName: String,
+        versionName: String,
+        category: String,
+        developerName: String,
+        description: String
+    ) {
+        viewModelScope.launch {
+            _uploadState.value = UploadProgressState(
+                active = true,
+                progress = 0f,
+                totalBytes = parsed.fileSizeBytes,
+                stageLabel = "Preparing upload…"
+            )
+            val result = repository.publishPackage(
+                fileUri = fileUri,
+                iconUri = iconUri,
+                parsed = parsed,
+                appName = appName,
+                versionName = versionName,
+                category = category,
+                developerName = developerName,
+                description = description
+            ) { transferred, total, stage ->
+                val ratio = if (total > 0L) transferred.toFloat() / total.toFloat() else 0f
+                _uploadState.value = UploadProgressState(
+                    active = true,
+                    progress = ratio.coerceIn(0f, 1f),
+                    bytesTransferred = transferred,
+                    totalBytes = total,
+                    stageLabel = stage
+                )
+            }
+            result.onSuccess { appId ->
+                _uploadState.value = UploadProgressState(
+                    active = false,
+                    progress = 1f,
+                    successAppId = appId
+                )
+                _messages.tryEmit("Uploaded & live in the Store!")
                 _activeTab.value = StoreTab.CATALOG
+            }.onFailure { err ->
+                _uploadState.value = UploadProgressState(
+                    active = false,
+                    error = friendlyFirebaseError(err)
+                )
             }
         }
     }
 
-    // ---- Real Backend Health Check ----
+    fun clearUploadStatus() {
+        _uploadState.value = UploadProgressState()
+    }
 
-    fun checkBackendHealth() {
+    fun deleteApp(app: PublishedApp) {
         viewModelScope.launch {
-            _backendHealth.value = BackendHealthStatus(
-                checking = true,
-                message = "Checking Glider Mail OTP server…"
-            )
-            repository.functionsClient.checkHealth()
-                .onSuccess { status -> _backendHealth.value = status }
-                .onFailure { err ->
-                    _backendHealth.value = BackendHealthStatus(
-                        checking = false,
-                        reachable = false,
-                        message = err.localizedMessage ?: "Backend health check failed."
-                    )
-                }
+            repository.deleteApp(app)
+                .onSuccess { _messages.tryEmit("Deleted ${app.appName}.") }
+                .onFailure { err -> _messages.tryEmit(friendlyFirebaseError(err)) }
         }
     }
 
-    // ---- Real Play-Store-Style Streaming Download & Install ----
+    // ---- Real-Time Download & Open/Install (APK or ZIP) ----
 
-    fun downloadAndInstall(context: Context, app: PublishedApp) {
+    fun downloadAndOpen(context: Context, app: PublishedApp) {
         val current = _downloadStates.value[app.id]
-        if (current?.isDownloading == true) return
+        if (current?.status == DownloadStatus.DOWNLOADING) return
+        if (app.downloadUrl.isBlank()) {
+            _messages.tryEmit("Download link is missing for this app.")
+            return
+        }
 
-        val appCtx = context.applicationContext
         viewModelScope.launch {
             _downloadStates.update {
                 it + (app.id to DownloadProgressState(
-                    isDownloading = true,
-                    bytesRead = 0L,
+                    status = DownloadStatus.DOWNLOADING,
+                    progress = 0f,
                     totalBytes = app.fileSizeBytes
                 ))
             }
 
             val result = ApkDownloader.downloadToCache(
-                context = appCtx,
+                context = context,
                 appId = app.id,
                 url = app.downloadUrl,
+                fileType = app.fileType,
                 expectedBytes = app.fileSizeBytes
-            ) { bytesRead, totalBytes ->
+            ) { read, total ->
+                val ratio = if (total > 0L) read.toFloat() / total.toFloat() else 0f
                 _downloadStates.update {
                     it + (app.id to DownloadProgressState(
-                        isDownloading = true,
-                        bytesRead = bytesRead,
-                        totalBytes = totalBytes
+                        status = DownloadStatus.DOWNLOADING,
+                        progress = ratio.coerceIn(0f, 1f),
+                        bytesRead = read,
+                        totalBytes = total
                     ))
                 }
             }
 
-            result.onSuccess { apkFile ->
-                val size = apkFile.length().coerceAtLeast(app.fileSizeBytes)
+            result.onSuccess { file ->
+                repository.recordAppDownload(app)
                 _downloadStates.update {
                     it + (app.id to DownloadProgressState(
-                        isDownloading = false,
-                        bytesRead = size,
-                        totalBytes = size,
-                        localFilePath = apkFile.absolutePath
+                        status = DownloadStatus.READY,
+                        progress = 1f,
+                        bytesRead = file.length(),
+                        totalBytes = file.length(),
+                        localFilePath = file.absolutePath
                     ))
                 }
-                repository.recordAppDownload(app)
-                ApkDownloader.launchInstaller(appCtx, apkFile)
-                    .onSuccess {
-                        viewModelScope.launch { repository.recordAppInstallLaunched(app) }
-                    }
+                ApkDownloader.launchFile(context, file, app.fileType)
                     .onFailure { err ->
-                        _messages.tryEmit(
-                            "Downloaded ${app.appName}. Tap Install or allow installing unknown apps (${err.localizedMessage ?: "installer blocked"})."
-                        )
+                        _messages.tryEmit(err.localizedMessage ?: "Download complete. Tap Open to continue.")
                     }
             }.onFailure { err ->
-                val msg = err.localizedMessage ?: "Download failed."
                 _downloadStates.update {
                     it + (app.id to DownloadProgressState(
-                        isDownloading = false,
-                        error = msg
+                        status = DownloadStatus.ERROR,
+                        error = err.localizedMessage ?: "Download failed."
                     ))
                 }
-                _messages.tryEmit(msg)
+                _messages.tryEmit(err.localizedMessage ?: "Download failed.")
             }
         }
     }
 
-    fun installDownloadedApp(context: Context, app: PublishedApp) {
-        val localPath = _downloadStates.value[app.id]?.localFilePath
-        if (localPath.isNullOrBlank()) {
-            downloadAndInstall(context, app)
+    fun openDownloadedApp(context: Context, app: PublishedApp) {
+        val path = _downloadStates.value[app.id]?.localFilePath
+        if (path.isNullOrBlank()) {
+            downloadAndOpen(context, app)
             return
         }
-        val file = File(localPath)
+        val file = File(path)
         if (!file.exists()) {
-            downloadAndInstall(context, app)
+            downloadAndOpen(context, app)
             return
         }
-        ApkDownloader.launchInstaller(context.applicationContext, file)
-            .onSuccess {
-                viewModelScope.launch { repository.recordAppInstallLaunched(app) }
-            }
+        ApkDownloader.launchFile(context, file, app.fileType)
             .onFailure { err ->
-                _messages.tryEmit("Unable to launch installer: ${err.localizedMessage ?: "Check install permission."}")
+                _messages.tryEmit(err.localizedMessage ?: "Could not open file.")
             }
     }
 
-    // ---- Real-Time Firestore Ratings & Reviews ----
+    // ---- Real-Time Ratings & Reviews ----
 
     fun observeReviewsForApp(appId: String) {
         reviewsJob?.cancel()
-        if (appId.isBlank()) {
-            _selectedAppReviews.value = UiState.Success(emptyList())
-            return
-        }
         _selectedAppReviews.value = UiState.Loading
         reviewsJob = viewModelScope.launch {
             repository.observeAppReviews(appId)
                 .map<List<AppReview>, UiState<List<AppReview>>> { reviews ->
-                    _reviewSummaries.update { it + (appId to ReviewSummary.from(reviews)) }
+                    _reviewSummaries.update { it + (appId to ReviewSummary.fromReviews(reviews)) }
                     UiState.Success(reviews)
                 }
                 .catch { error ->
@@ -372,403 +437,40 @@ class GliderViewModel(
     fun submitReview(appId: String, rating: Int, comment: String) {
         viewModelScope.launch {
             _isSubmittingReview.value = true
-            repository.submitAppReview(appId, rating, comment)
-                .onSuccess { _messages.tryEmit("Review saved.") }
-                .onFailure { err -> _messages.tryEmit(friendlyFirebaseError(err)) }
+            repository.submitAppReview(
+                appId = appId,
+                rating = rating,
+                comment = comment,
+                reviewerDisplayName = _userProfile.value?.displayName
+            ).onSuccess {
+                _messages.tryEmit("Review saved.")
+            }.onFailure { err ->
+                _messages.tryEmit(friendlyFirebaseError(err))
+            }
             _isSubmittingReview.value = false
         }
     }
 
-    // ---- Real @glider.top OTP Auth (Zero Mock Flow) ----
+    // ---- Stream Helpers ----
 
-    fun requestOtp(emailRaw: String) {
-        val email = emailRaw.trim().lowercase()
-        if (!AppConfig.isGliderEmail(email)) {
-            _otpState.value = OtpFlowState.Error(
-                message = "Only @${AppConfig.ALLOWED_DOMAIN} email addresses are allowed.",
-                email = emailRaw
-            )
-            return
-        }
-        viewModelScope.launch {
-            _otpState.value = OtpFlowState.RequestingOtp
-            repository.functionsClient.requestOtp(email)
-                .onSuccess { resp ->
-                    if (resp.sent) {
-                        _otpState.value = OtpFlowState.CodeSent(email, resp.expiresInSeconds)
-                    } else {
-                        _otpState.value = OtpFlowState.Error(
-                            message = "Verification server did not confirm email dispatch.",
-                            email = email
-                        )
-                    }
-                }
-                .onFailure { err ->
-                    _otpState.value = OtpFlowState.Error(
-                        message = err.localizedMessage ?: "Failed to request verification code.",
-                        email = email
-                    )
-                }
-        }
-    }
-
-    fun verifyOtp(emailRaw: String, codeRaw: String) {
-        val email = emailRaw.trim().lowercase()
-        val code = codeRaw.trim()
-        if (!Regex("^\\d{6}$").matches(code)) {
-            _otpState.value = OtpFlowState.Error(
-                message = "Enter the 6-digit numeric code sent to your Glider Mail inbox.",
-                email = email
-            )
-            return
-        }
-        viewModelScope.launch {
-            _otpState.value = OtpFlowState.VerifyingOtp(email)
-            val verifyResult = repository.functionsClient.verifyOtp(email, code)
-            verifyResult.onFailure { err ->
-                _otpState.value = OtpFlowState.Error(
-                    message = err.localizedMessage ?: "Verification failed.",
-                    email = email
-                )
-                return@launch
-            }
-            val tokenPayload = verifyResult.getOrNull() ?: return@launch
-            try {
-                val firebaseAuth = auth
-                    ?: throw IllegalStateException(repository.firebaseUnavailableMessage())
-                val authResult = firebaseAuth.signInWithCustomToken(tokenPayload.customToken).await()
-                val user = authResult.user
-                    ?: throw IllegalStateException("Firebase Auth returned no user session.")
-                val profile = repository.resolveSessionProfile(user)
-                _session.value = profile
-                _otpState.value = OtpFlowState.Idle
-                _messages.tryEmit("Signed in as ${profile.email}")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _otpState.value = OtpFlowState.Error(
-                    message = "Custom token sign-in failed: ${e.localizedMessage ?: "Unknown error"}",
-                    email = email
-                )
-            }
-        }
-    }
-
-    fun resetOtpFlow() {
-        _otpState.value = OtpFlowState.Idle
-    }
-
-    fun onGoogleSignInSuccess() {
-        val user = auth?.currentUser ?: return
-        viewModelScope.launch {
-            repository.ensureMemberProfile(user)
-                .onFailure { err -> _messages.tryEmit(friendlyFirebaseError(err)) }
-            val profile = repository.resolveSessionProfile(user)
-            _session.value = profile
-            repository.recordInternalEvent(
-                eventType = "sign_in",
-                targetType = "session",
-                targetId = user.uid,
-                summary = "Verified sign-in for ${profile.email}"
-            )
-            _messages.tryEmit("Signed in as ${profile.email}")
-        }
-    }
-
-    fun emitMessage(message: String) {
-        _messages.tryEmit(message)
-    }
-
-    suspend fun prepareSignOut() {
-        val user = auth?.currentUser
-        if (user != null && AppConfig.isGliderEmail(user.email)) {
-            repository.recordInternalEvent(
-                eventType = "sign_out",
-                targetType = "session",
-                targetId = user.uid,
-                summary = "Signed out ${user.email}"
-            )
-        }
-        stopAllStreams()
-    }
-
-    // ---- Member APK Upload (Upload Access Required) ----
-
-    fun submitApk(
-        apkUri: Uri,
-        parsed: ParsedApkInfo,
-        appName: String,
-        category: String,
-        developerName: String,
-        description: String,
-        releaseNotes: String
-    ) {
-        if (!canUploadApk()) {
-            _messages.tryEmit("Upload access required. Contact ${AppConfig.UPLOAD_ACCESS_WHATSAPP_DISPLAY} on WhatsApp.")
-            return
-        }
-        viewModelScope.launch {
-            _uploadState.value = UploadProgressState(
-                isUploading = true,
-                totalBytes = parsed.fileSizeBytes,
-                statusLabel = "Preparing upload…"
-            )
-            val result = repository.uploadAndSubmitApk(
-                apkUri = apkUri,
-                parsed = parsed,
-                appName = appName,
-                category = category,
-                developerName = developerName,
-                description = description,
-                releaseNotes = releaseNotes
-            ) { transferred, total, stage ->
-                _uploadState.value = UploadProgressState(
-                    isUploading = true,
-                    bytesTransferred = transferred,
-                    totalBytes = total,
-                    statusLabel = stage
-                )
-            }
-            result.onSuccess { subId ->
-                _uploadState.value = UploadProgressState(
-                    isUploading = false,
-                    statusLabel = "Submitted for review",
-                    submittedId = subId
-                )
-                _messages.tryEmit("APK uploaded and queued for review.")
-            }.onFailure { err ->
-                _uploadState.value = UploadProgressState(
-                    isUploading = false,
-                    error = friendlyFirebaseError(err)
-                )
-            }
-        }
-    }
-
-    // ---- Admin Direct Publish (with optional Play Store Logo Icon) ----
-
-    fun publishDirectAdmin(
-        apkUri: Uri,
-        iconUri: Uri?,
-        parsed: ParsedApkInfo,
-        appName: String,
-        category: String,
-        developerName: String,
-        description: String,
-        releaseNotes: String
-    ) {
-        if (!canAccessAdminMode()) {
-            _messages.tryEmit("Administrator privileges required for direct publishing.")
-            return
-        }
-        viewModelScope.launch {
-            _uploadState.value = UploadProgressState(
-                isUploading = true,
-                totalBytes = parsed.fileSizeBytes,
-                statusLabel = "Preparing direct publish…"
-            )
-            val result = repository.publishDirectAdmin(
-                apkUri = apkUri,
-                iconUri = iconUri,
-                parsed = parsed,
-                appName = appName,
-                category = category,
-                developerName = developerName,
-                description = description,
-                releaseNotes = releaseNotes
-            ) { transferred, total, stage ->
-                _uploadState.value = UploadProgressState(
-                    isUploading = true,
-                    bytesTransferred = transferred,
-                    totalBytes = total,
-                    statusLabel = stage
-                )
-            }
-            result.onSuccess { appId ->
-                _uploadState.value = UploadProgressState(
-                    isUploading = false,
-                    statusLabel = "Published live to store",
-                    submittedId = appId
-                )
-                _messages.tryEmit("$appName published live to Glider Store.")
-            }.onFailure { err ->
-                _uploadState.value = UploadProgressState(
-                    isUploading = false,
-                    error = friendlyFirebaseError(err)
-                )
-            }
-        }
-    }
-
-    fun clearUploadStatus() {
-        _uploadState.value = UploadProgressState()
-    }
-
-    fun withdrawSubmission(submission: PendingSubmission) {
-        viewModelScope.launch {
-            repository.deletePendingSubmission(submission)
-                .onSuccess { _messages.tryEmit("Submission withdrawn.") }
-                .onFailure { err -> _messages.tryEmit(friendlyFirebaseError(err)) }
-        }
-    }
-
-    fun recordDownload(app: PublishedApp) {
-        viewModelScope.launch {
-            repository.recordAppDownload(app)
-        }
-    }
-
-    // ---- Admin Mode Actions (Strictly Server-Enforced) ----
-
-    fun approveSubmission(submissionId: String, reviewNote: String) {
-        if (!canAccessAdminMode()) return
-        viewModelScope.launch {
-            _adminActionBusy.value = true
-            repository.approveSubmissionAdmin(submissionId, reviewNote)
-                .onSuccess { _messages.tryEmit("Submission approved and published.") }
-                .onFailure { err -> _messages.tryEmit(err.localizedMessage ?: "Approval failed.") }
-            _adminActionBusy.value = false
-        }
-    }
-
-    fun rejectSubmission(submissionId: String, reviewNote: String) {
-        if (!canAccessAdminMode()) return
-        viewModelScope.launch {
-            _adminActionBusy.value = true
-            repository.rejectSubmissionAdmin(submissionId, reviewNote)
-                .onSuccess { _messages.tryEmit("Submission rejected.") }
-                .onFailure { err -> _messages.tryEmit(err.localizedMessage ?: "Rejection failed.") }
-            _adminActionBusy.value = false
-        }
-    }
-
-    fun toggleAppPublished(app: PublishedApp) {
-        if (!canAccessAdminMode()) return
-        val nextStatus = if (app.status == "published") "unpublished" else "published"
-        viewModelScope.launch {
-            _adminActionBusy.value = true
-            repository.setAppPublishStateAdmin(app.id, nextStatus)
-                .onSuccess { _messages.tryEmit("${app.appName} marked $nextStatus.") }
-                .onFailure { err -> _messages.tryEmit(err.localizedMessage ?: "Update failed.") }
-            _adminActionBusy.value = false
-        }
-    }
-
-    fun toggleUserStatus(user: UserAccount) {
-        if (!canAccessAdminMode()) return
-        val nextStatus = if (user.status == "active") "suspended" else "active"
-        viewModelScope.launch {
-            _adminActionBusy.value = true
-            repository.setUserStatusAdmin(user.uid, nextStatus)
-                .onSuccess { _messages.tryEmit("Updated ${user.email} to $nextStatus.") }
-                .onFailure { err -> _messages.tryEmit(err.localizedMessage ?: "User update failed.") }
-            _adminActionBusy.value = false
-        }
-    }
-
-    fun toggleUserUploadAccess(user: UserAccount) {
-        if (!canAccessAdminMode()) return
-        val nextAccess = !user.uploadAccess
-        viewModelScope.launch {
-            _adminActionBusy.value = true
-            repository.setUserUploadAccessAdmin(user.uid, nextAccess)
-                .onSuccess {
-                    val stateLabel = if (nextAccess) "granted" else "revoked"
-                    _messages.tryEmit("Upload access $stateLabel for ${user.email}.")
-                }
-                .onFailure { err ->
-                    _messages.tryEmit(err.localizedMessage ?: "Failed to update upload access.")
-                }
-            _adminActionBusy.value = false
-        }
-    }
-
-    // ---- Stream Lifecycle Helpers ----
-
-    private fun startMemberStreams(uid: String) {
+    private fun startUserStreams(uid: String, user: com.google.firebase.auth.FirebaseUser) {
         userStreamsJob?.cancel()
         userStreamsJob = viewModelScope.launch {
-            repository.observeMySubmissions(uid)
-                .map<List<PendingSubmission>, UiState<List<PendingSubmission>>> { UiState.Success(it) }
-                .catch { error ->
-                    val fsErr = GliderRepository.findFirestoreError(error)
-                    if (fsErr == null && error is CancellationException) throw error
-                    emit(UiState.Error(friendlyFirebaseError(error)))
-                }
-                .collect { _mySubmissions.value = it }
-        }
-    }
-
-    private fun startAdminStreams() {
-        adminStreamsJob?.cancel()
-        adminStreamsJob = viewModelScope.launch {
             launch {
-                repository.observeAllSubmissionsAdmin()
-                    .map<List<PendingSubmission>, UiState<List<PendingSubmission>>> { UiState.Success(it) }
-                    .catch { error ->
-                        val fsErr = GliderRepository.findFirestoreError(error)
-                        if (fsErr == null && error is CancellationException) throw error
-                        emit(UiState.Error(friendlyFirebaseError(error)))
-                    }
-                    .collect { _adminSubmissions.value = it }
+                repository.observeUserProfile(user)
+                    .catch { /* Keep fallback profile visible */ }
+                    .collect { profile -> _userProfile.value = profile }
             }
             launch {
-                repository.observeAllAppsAdmin()
+                repository.observeMyApps(uid)
                     .map<List<PublishedApp>, UiState<List<PublishedApp>>> { UiState.Success(it) }
                     .catch { error ->
                         val fsErr = GliderRepository.findFirestoreError(error)
                         if (fsErr == null && error is CancellationException) throw error
                         emit(UiState.Error(friendlyFirebaseError(error)))
                     }
-                    .collect { _adminAllApps.value = it }
+                    .collect { _myApps.value = it }
             }
-            launch {
-                repository.observeAllUsersAdmin()
-                    .map<List<UserAccount>, UiState<List<UserAccount>>> { UiState.Success(it) }
-                    .catch { error ->
-                        val fsErr = GliderRepository.findFirestoreError(error)
-                        if (fsErr == null && error is CancellationException) throw error
-                        emit(UiState.Error(friendlyFirebaseError(error)))
-                    }
-                    .collect { _adminUsers.value = it }
-            }
-            launch {
-                repository.observeAuditLogsAdmin()
-                    .map<List<AuditLogRecord>, UiState<List<AuditLogRecord>>> { UiState.Success(it) }
-                    .catch { error ->
-                        val fsErr = GliderRepository.findFirestoreError(error)
-                        if (fsErr == null && error is CancellationException) throw error
-                        emit(UiState.Error(friendlyFirebaseError(error)))
-                    }
-                    .collect { _adminAuditLogs.value = it }
-            }
-        }
-    }
-
-    private fun stopAdminStreams() {
-        adminStreamsJob?.cancel()
-        adminStreamsJob = null
-        _adminSubmissions.value = UiState.Loading
-        _adminAllApps.value = UiState.Loading
-        _adminUsers.value = UiState.Loading
-        _adminAuditLogs.value = UiState.Loading
-    }
-
-    private fun stopAllStreams() {
-        userStreamsJob?.cancel()
-        userStreamsJob = null
-        reviewsJob?.cancel()
-        reviewsJob = null
-        stopAdminStreams()
-    }
-
-    private fun clearSessionState() {
-        stopAllStreams()
-        _session.value = null
-        _isAdminMode.value = false
-        _mySubmissions.value = UiState.Loading
-        if (_activeTab.value == StoreTab.ADMIN) {
-            _activeTab.value = StoreTab.CATALOG
         }
     }
 }

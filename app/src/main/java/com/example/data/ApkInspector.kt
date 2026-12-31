@@ -12,21 +12,24 @@ import java.io.FileOutputStream
 import java.security.MessageDigest
 
 object ApkInspector {
-    suspend fun inspect(context: Context, uri: Uri): Result<ParsedApkInfo> =
+    suspend fun inspect(context: Context, uri: Uri): Result<ParsedPackageInfo> =
         withContext(Dispatchers.IO) {
             val contentResolver = context.contentResolver
-            val fileName = resolveDisplayName(context, uri)
-            if (!fileName.lowercase().endsWith(".apk")) {
-                return@withContext Result.failure(
-                    IllegalArgumentException("Please select a valid .apk package file.")
+            val rawName = resolveDisplayName(context, uri)
+            val lowerName = rawName.lowercase()
+            val fileType = when {
+                lowerName.endsWith(".apk") -> "apk"
+                lowerName.endsWith(".zip") -> "zip"
+                else -> return@withContext Result.failure(
+                    IllegalArgumentException("Please select an .apk or .zip file.")
                 )
             }
 
-            val tempFile = File(context.cacheDir, "inspect_${System.currentTimeMillis()}.apk")
+            val tempFile = File(context.cacheDir, "inspect_${System.currentTimeMillis()}.$fileType")
             try {
                 val inputStream = contentResolver.openInputStream(uri)
                     ?: return@withContext Result.failure(
-                        IllegalStateException("Unable to read the selected file stream.")
+                        IllegalStateException("Unable to read the selected file.")
                     )
 
                 val digest = MessageDigest.getInstance("SHA-256")
@@ -46,9 +49,9 @@ object ApkInspector {
                                 headerRead += toCopy
                             }
                             totalBytes += read
-                            if (totalBytes > AppConfig.MAX_APK_BYTES) {
+                            if (totalBytes > AppConfig.MAX_FILE_BYTES) {
                                 return@withContext Result.failure(
-                                    IllegalArgumentException("APK exceeds the 150 MB maximum upload limit.")
+                                    IllegalArgumentException("File exceeds the 150 MB maximum upload limit.")
                                 )
                             }
                             digest.update(buffer, 0, read)
@@ -57,7 +60,7 @@ object ApkInspector {
                     }
                 }
 
-                // Verify ZIP/APK magic signature PK\x03\x04
+                // Verify PK\x03\x04 ZIP/APK archive magic bytes
                 val isZip = headerRead >= 4 &&
                     header[0] == 0x50.toByte() &&
                     header[1] == 0x4B.toByte() &&
@@ -66,65 +69,102 @@ object ApkInspector {
 
                 if (totalBytes <= 0L || !isZip) {
                     return@withContext Result.failure(
-                        IllegalArgumentException("Selected file is not a valid Android APK archive.")
+                        IllegalArgumentException("Selected file is not a valid APK or ZIP archive.")
                     )
-                }
-
-                val pm = context.packageManager
-                val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    pm.getPackageArchiveInfo(
-                        tempFile.absolutePath,
-                        PackageManager.PackageInfoFlags.of(0L)
-                    )
-                } else {
-                    @Suppress("DEPRECATION")
-                    pm.getPackageArchiveInfo(tempFile.absolutePath, 0)
-                } ?: return@withContext Result.failure(
-                    IllegalArgumentException("Unable to parse AndroidManifest.xml inside this APK.")
-                )
-
-                val appInfo = pkgInfo.applicationInfo
-                appInfo?.sourceDir = tempFile.absolutePath
-                appInfo?.publicSourceDir = tempFile.absolutePath
-
-                val parsedLabel = appInfo?.let {
-                    runCatching { pm.getApplicationLabel(it).toString() }.getOrNull()
-                }.orEmpty().trim()
-                val packageName = pkgInfo.packageName.orEmpty().trim()
-                val versionName = pkgInfo.versionName?.trim().takeUnless { it.isNullOrBlank() } ?: "1.0.0"
-                val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    pkgInfo.longVersionCode.coerceAtLeast(1L)
-                } else {
-                    @Suppress("DEPRECATION")
-                    pkgInfo.versionCode.toLong().coerceAtLeast(1L)
-                }
-                val minSdk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    (appInfo?.minSdkVersion ?: 24).toLong().coerceIn(1L, 40L)
-                } else {
-                    24L
                 }
 
                 val sha256Hex = digest.digest().joinToString("") { "%02x".format(it) }
+                val baseName = rawName
+                    .replace(Regex("(?i)\\.(apk|zip)$"), "")
+                    .replace('_', ' ')
+                    .trim()
+                    .ifBlank { "Uploaded App" }
 
-                Result.success(
-                    ParsedApkInfo(
-                        uriString = uri.toString(),
-                        fileName = fileName,
-                        appName = parsedLabel.ifBlank { fileName.removeSuffix(".apk") }.take(80),
-                        packageName = packageName,
-                        versionName = versionName.take(40),
-                        versionCode = versionCode,
-                        minSdk = minSdk,
-                        fileSizeBytes = totalBytes,
-                        sha256 = sha256Hex
+                if (fileType == "apk") {
+                    val pm = context.packageManager
+                    val pkgInfo = runCatching {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            pm.getPackageArchiveInfo(
+                                tempFile.absolutePath,
+                                PackageManager.PackageInfoFlags.of(0L)
+                            )
+                        } else {
+                            @Suppress("DEPRECATION")
+                            pm.getPackageArchiveInfo(tempFile.absolutePath, 0)
+                        }
+                    }.getOrNull()
+
+                    val appInfo = pkgInfo?.applicationInfo
+                    appInfo?.sourceDir = tempFile.absolutePath
+                    appInfo?.publicSourceDir = tempFile.absolutePath
+
+                    val parsedLabel = appInfo?.let {
+                        runCatching { pm.getApplicationLabel(it).toString() }.getOrNull()
+                    }.orEmpty().trim()
+                    val packageName = pkgInfo?.packageName?.trim()
+                        .takeUnless { it.isNullOrBlank() }
+                        ?: safePackageSlug(baseName)
+                    val versionName = pkgInfo?.versionName?.trim()
+                        .takeUnless { it.isNullOrBlank() } ?: "1.0"
+                    val versionCode = if (pkgInfo != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        pkgInfo.longVersionCode.coerceAtLeast(1L)
+                    } else if (pkgInfo != null) {
+                        @Suppress("DEPRECATION")
+                        pkgInfo.versionCode.toLong().coerceAtLeast(1L)
+                    } else {
+                        1L
+                    }
+                    val minSdk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        (appInfo?.minSdkVersion ?: 24).toLong().coerceIn(1L, 40L)
+                    } else {
+                        24L
+                    }
+
+                    Result.success(
+                        ParsedPackageInfo(
+                            uriString = uri.toString(),
+                            fileName = rawName.take(180),
+                            fileType = "apk",
+                            appName = parsedLabel.ifBlank { baseName }.take(80),
+                            packageName = packageName.take(150),
+                            versionName = versionName.take(40),
+                            versionCode = versionCode,
+                            minSdk = minSdk,
+                            fileSizeBytes = totalBytes,
+                            sha256 = sha256Hex
+                        )
                     )
-                )
+                } else {
+                    Result.success(
+                        ParsedPackageInfo(
+                            uriString = uri.toString(),
+                            fileName = rawName.take(180),
+                            fileType = "zip",
+                            appName = baseName.take(80),
+                            packageName = safePackageSlug(baseName),
+                            versionName = "1.0",
+                            versionCode = 1L,
+                            minSdk = 24L,
+                            fileSizeBytes = totalBytes,
+                            sha256 = sha256Hex
+                        )
+                    )
+                }
             } catch (e: Exception) {
                 Result.failure(e)
             } finally {
                 tempFile.delete()
             }
         }
+
+    private fun safePackageSlug(name: String): String {
+        val cleaned = name.lowercase()
+            .replace(Regex("[^a-z0-9]+"), ".")
+            .trim('.')
+            .take(60)
+            .ifBlank { "archive" }
+        return "bundle.$cleaned"
+    }
 
     private fun resolveDisplayName(context: Context, uri: Uri): String {
         val cursor = context.contentResolver.query(

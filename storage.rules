@@ -7,30 +7,13 @@ service firebase.storage {
       return request.auth != null;
     }
 
-    function isVerifiedEmail() {
-      return isSignedIn() &&
-             request.auth.token.email_verified == true &&
-             request.auth.token.email is string;
-    }
-
-    function isGliderMember() {
-      return isVerifiedEmail() &&
-             request.auth.token.email.lower().matches('^[^@\\s]+@glider\\.top$');
-    }
-
-    function isAdmin() {
-      return isSignedIn() &&
-             request.auth.token.email_verified == true &&
-             request.auth.token.email is string &&
-             (request.auth.token.email.lower() == 'mdsumon25721725@glider.top' ||
-              request.auth.token.admin == true);
-    }
-
-    function isValidApkUpload() {
+    function isValidPackageUpload() {
       return request.resource.size > 0 &&
              request.resource.size <= 157286400 &&
              request.resource.contentType in [
                'application/vnd.android.package-archive',
+               'application/zip',
+               'application/x-zip-compressed',
                'application/octet-stream'
              ];
     }
@@ -46,32 +29,24 @@ service firebase.storage {
       allow read, write: if false;
     }
 
-    // User APK submissions: strictly owner upload to submissions/{uid}/{submissionId}/app.apk
-    // Max 150 MB, APK content type. Read allowed to admin or owner.
-    match /submissions/{uid}/{submissionId}/app.apk {
-      allow read: if isAdmin() || (isGliderMember() && request.auth.uid == uid);
-      allow create: if isGliderMember() &&
-                       request.auth.uid == uid &&
-                       (isAdmin() || request.auth.token.uploadAccess == true) &&
-                       submissionId.matches('^[a-zA-Z0-9_\\-]{1,128}$') &&
-                       isValidApkUpload();
-      allow update: if false;
-      allow delete: if isAdmin() || (isGliderMember() && request.auth.uid == uid);
+    // Open app uploads (APK or ZIP + optional icon): public read, owner write/delete
+    match /apps/{uid}/{appId}/{fileName} {
+      allow read: if true;
+      allow write: if isSignedIn() &&
+                      request.auth.uid == uid &&
+                      appId.matches('^[a-zA-Z0-9_\\-]{1,128}$') &&
+                      (
+                        request.resource == null ||
+                        (fileName.matches('.*\\.(apk|zip)$') && isValidPackageUpload()) ||
+                        (fileName.matches('^icon\\.(png|jpg|jpeg|webp)$') && isValidImageUpload())
+                      );
     }
 
-    // Published catalog binaries uploaded/copied by admin only
-    match /published/{appId}/app.apk {
+    // Editable user profile avatars: public read, owner write/delete
+    match /avatars/{uid}/{fileName} {
       allow read: if true;
-      allow write: if isAdmin() &&
-                      appId.matches('^[a-zA-Z0-9_\\-]{1,128}$') &&
-                      (request.resource == null || isValidApkUpload());
-    }
-
-    // Optional published app logo icons uploaded by admin only
-    match /published/{appId}/icon.png {
-      allow read: if true;
-      allow write: if isAdmin() &&
-                      appId.matches('^[a-zA-Z0-9_\\-]{1,128}$') &&
+      allow write: if isSignedIn() &&
+                      request.auth.uid == uid &&
                       (request.resource == null || isValidImageUpload());
     }
   }

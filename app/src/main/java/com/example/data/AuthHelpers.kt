@@ -71,19 +71,9 @@ fun onGoogleSignInClicked(
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
-                val firebaseUser = Firebase.auth
+                Firebase.auth
                     .signInWithCredential(GoogleAuthProvider.getCredential(googleCred.idToken, null))
                     .await()
-                    .user
-
-                val email = firebaseUser?.email?.trim()?.lowercase()
-                if (!AppConfig.isGliderEmail(email) || firebaseUser?.isEmailVerified != true) {
-                    Firebase.auth.signOut()
-                    onAuthError(
-                        "Only verified @${AppConfig.ALLOWED_DOMAIN} accounts can access Glider Store."
-                    )
-                    return@launch
-                }
                 onAuthSuccess()
             } else {
                 onAuthError("Unexpected credential type returned.")

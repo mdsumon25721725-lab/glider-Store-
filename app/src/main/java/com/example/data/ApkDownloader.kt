@@ -23,18 +23,20 @@ object ApkDownloader {
         context: Context,
         appId: String,
         url: String,
+        fileType: String,
         expectedBytes: Long,
         onProgress: (bytesRead: Long, totalBytes: Long) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         if (!url.startsWith("https://", ignoreCase = true)) {
             return@withContext Result.failure(
-                IllegalArgumentException("Only HTTPS APK download URLs are permitted.")
+                IllegalArgumentException("Only HTTPS download URLs are supported.")
             )
         }
+        val ext = if (fileType.equals("zip", ignoreCase = true)) "zip" else "apk"
         val safeName = appId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "app" }
         val dir = File(context.cacheDir, "downloads").apply { mkdirs() }
-        val targetFile = File(dir, "$safeName.apk")
-        val tempFile = File(dir, "$safeName.apk.part")
+        val targetFile = File(dir, "$safeName.$ext")
+        val tempFile = File(dir, "$safeName.$ext.part")
 
         try {
             val request = Request.Builder().url(url).build()
@@ -81,19 +83,28 @@ object ApkDownloader {
         }
     }
 
-    fun launchInstaller(context: Context, apkFile: File): Result<Unit> {
+    fun launchFile(context: Context, file: File, fileType: String): Result<Unit> {
         return try {
+            val isZip = fileType.equals("zip", ignoreCase = true) || file.extension.equals("zip", ignoreCase = true)
             val uri = FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",
-                apkFile
+                file
             )
+            val mime = if (isZip) "application/zip" else "application/vnd.android.package-archive"
             val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
+                setDataAndType(uri, mime)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            context.startActivity(intent)
+            val finalIntent = if (isZip) {
+                Intent.createChooser(intent, "Open ZIP file").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            } else {
+                intent
+            }
+            context.startActivity(finalIntent)
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
