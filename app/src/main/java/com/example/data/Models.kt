@@ -71,7 +71,6 @@ data class ReviewSummary(
 
 data class UserProfile(
     val uid: String = "",
-    val email: String? = null,
     val displayName: String = "",
     val bio: String = "",
     val photoUrl: String? = null,

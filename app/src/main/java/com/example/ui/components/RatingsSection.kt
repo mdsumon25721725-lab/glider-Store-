@@ -24,7 +24,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,10 +52,8 @@ fun RatingsAndReviewsSection(
     appId: String,
     reviewsState: UiState<List<AppReview>>,
     currentUserUid: String?,
-    canSubmitReview: Boolean,
     isSubmittingReview: Boolean,
     onSubmitReview: (rating: Int, comment: String) -> Unit,
-    onRequireSignIn: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val reviews = (reviewsState as? UiState.Success)?.data.orEmpty()
@@ -248,56 +245,39 @@ fun RatingsAndReviewsSection(
                     )
                 }
 
-                if (!canSubmitReview) {
-                    Text(
-                        text = "Sign in with Google to post a rating and comment.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedButton(
-                        onClick = onRequireSignIn,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("review_sign_in_button")
-                    ) {
-                        Text("Sign In to Review")
-                    }
-                } else {
-                    StarRatingRow(
-                        rating = draftRating,
-                        starSize = 26.dp,
-                        onRatingSelected = { draftRating = it }
-                    )
-                    OutlinedTextField(
-                        value = draftComment,
-                        onValueChange = { draftComment = it.take(1000) },
-                        label = { Text("Share your honest experience") },
-                        minLines = 2,
-                        enabled = !isSubmittingReview,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("review_comment_input")
-                    )
-                    Button(
-                        onClick = { onSubmitReview(draftRating, draftComment) },
-                        enabled = !isSubmittingReview && draftComment.trim().isNotEmpty(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("submit_review_button")
-                    ) {
-                        if (isSubmittingReview) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("Saving…")
-                        } else {
-                            Text(if (myExistingReview != null) "Update Review" else "Post Review")
-                        }
+                StarRatingRow(
+                    rating = draftRating,
+                    starSize = 26.dp,
+                    onRatingSelected = { draftRating = it }
+                )
+                OutlinedTextField(
+                    value = draftComment,
+                    onValueChange = { draftComment = it.take(1000) },
+                    label = { Text("Share your honest experience") },
+                    minLines = 2,
+                    enabled = !isSubmittingReview,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("review_comment_input")
+                )
+                Button(
+                    onClick = { onSubmitReview(draftRating, draftComment) },
+                    enabled = !isSubmittingReview && draftComment.trim().isNotEmpty(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("submit_review_button")
+                ) {
+                    if (isSubmittingReview) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Saving…")
+                    } else {
+                        Text(if (myExistingReview != null) "Update Review" else "Post Review")
                     }
                 }
             }

@@ -17,7 +17,6 @@ import com.example.data.UiState
 import com.example.data.UploadProgressState
 import com.example.data.UserProfile
 import com.example.data.friendlyFirebaseError
-import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -50,9 +49,10 @@ sealed interface LaunchStage {
 
 class GliderViewModel(
     private val repository: GliderRepository,
-    private val preferences: AppPreferences,
-    private val auth: FirebaseAuth? = repository.firebaseAuth
+    private val preferences: AppPreferences
 ) : ViewModel() {
+
+    private val profileId: String = preferences.deviceId
 
     private val _launchStage = MutableStateFlow<LaunchStage>(LaunchStage.Splash)
     val launchStage: StateFlow<LaunchStage> = _launchStage.asStateFlow()
@@ -72,13 +72,20 @@ class GliderViewModel(
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
-    private val _userProfile = MutableStateFlow<UserProfile?>(null)
-    val userProfile: StateFlow<UserProfile?> = _userProfile.asStateFlow()
+    private val _userProfile = MutableStateFlow(
+        UserProfile(
+            uid = profileId,
+            displayName = preferences.profileName,
+            bio = preferences.profileBio,
+            photoUrl = preferences.profilePhotoUrl
+        )
+    )
+    val userProfile: StateFlow<UserProfile> = _userProfile.asStateFlow()
 
     private val _profileSaving = MutableStateFlow(false)
     val profileSaving: StateFlow<Boolean> = _profileSaving.asStateFlow()
 
-    private val _myApps = MutableStateFlow<UiState<List<PublishedApp>>>(UiState.Success(emptyList()))
+    private val _myApps = MutableStateFlow<UiState<List<PublishedApp>>>(UiState.Loading)
     val myApps: StateFlow<UiState<List<PublishedApp>>> = _myApps.asStateFlow()
 
     private val _uploadState = MutableStateFlow(UploadProgressState())
@@ -141,32 +148,40 @@ class GliderViewModel(
         initialValue = UiState.Loading
     )
 
-    private var userStreamsJob: Job? = null
     private var reviewsJob: Job? = null
 
-    private val authListener = FirebaseAuth.AuthStateListener { firebaseAuth ->
-        val user = firebaseAuth.currentUser
-        if (user == null) {
-            userStreamsJob?.cancel()
-            userStreamsJob = null
-            _userProfile.value = null
-            _myApps.value = UiState.Success(emptyList())
-        } else {
-            viewModelScope.launch {
-                repository.ensureUserProfile(user)
-            }
-            startUserStreams(user.uid, user)
-        }
-    }
-
     init {
-        auth?.addAuthStateListener(authListener)
+        viewModelScope.launch {
+            repository.observeUserProfile(
+                profileId = profileId,
+                fallbackName = preferences.profileName,
+                fallbackBio = preferences.profileBio,
+                fallbackPhotoUrl = preferences.profilePhotoUrl
+            )
+                .catch { /* Keep local cached profile visible */ }
+                .collect { profile ->
+                    _userProfile.value = profile
+                    preferences.profileName = profile.displayName
+                    preferences.profileBio = profile.bio
+                    if (!profile.photoUrl.isNullOrBlank()) {
+                        preferences.profilePhotoUrl = profile.photoUrl
+                    }
+                }
+        }
+        viewModelScope.launch {
+            repository.observeMyApps(profileId)
+                .map<List<PublishedApp>, UiState<List<PublishedApp>>> { UiState.Success(it) }
+                .catch { error ->
+                    val fsErr = GliderRepository.findFirestoreError(error)
+                    if (fsErr == null && error is CancellationException) throw error
+                    emit(UiState.Error(friendlyFirebaseError(error)))
+                }
+                .collect { _myApps.value = it }
+        }
     }
 
     override fun onCleared() {
         super.onCleared()
-        auth?.removeAuthStateListener(authListener)
-        userStreamsJob?.cancel()
         reviewsJob?.cancel()
     }
 
@@ -235,23 +250,31 @@ class GliderViewModel(
         _messages.tryEmit(message)
     }
 
-    // ---- Sign-In & Editable Profile ----
-
-    fun onGoogleSignInSuccess() {
-        val user = auth?.currentUser ?: return
-        viewModelScope.launch {
-            repository.ensureUserProfile(user)
-            startUserStreams(user.uid, user)
-            _messages.tryEmit("Signed in as ${user.displayName ?: user.email ?: "User"}")
-        }
-    }
+    // ---- Public Editable Profile (No Sign-In) ----
 
     fun saveProfile(displayName: String, bio: String, newPhotoUri: Uri?) {
+        val safeName = displayName.trim().take(80).ifBlank { "Creator" }
+        val safeBio = bio.trim().take(300)
         viewModelScope.launch {
             _profileSaving.value = true
-            repository.updateProfile(displayName, bio, newPhotoUri)
+            preferences.profileName = safeName
+            preferences.profileBio = safeBio
+            _userProfile.update { current ->
+                current.copy(displayName = safeName, bio = safeBio)
+            }
+            repository.updateProfile(
+                profileId = profileId,
+                displayName = safeName,
+                bio = safeBio,
+                newPhotoUri = newPhotoUri
+            )
                 .onSuccess { updated ->
                     _userProfile.value = updated
+                    preferences.profileName = updated.displayName
+                    preferences.profileBio = updated.bio
+                    if (!updated.photoUrl.isNullOrBlank()) {
+                        preferences.profilePhotoUrl = updated.photoUrl
+                    }
                     _messages.tryEmit("Profile updated.")
                 }
                 .onFailure { err ->
@@ -281,6 +304,7 @@ class GliderViewModel(
                 stageLabel = "Preparing upload…"
             )
             val result = repository.publishPackage(
+                profileId = profileId,
                 fileUri = fileUri,
                 iconUri = iconUri,
                 parsed = parsed,
@@ -322,7 +346,7 @@ class GliderViewModel(
 
     fun deleteApp(app: PublishedApp) {
         viewModelScope.launch {
-            repository.deleteApp(app)
+            repository.deleteApp(profileId, app)
                 .onSuccess { _messages.tryEmit("Deleted ${app.appName}.") }
                 .onFailure { err -> _messages.tryEmit(friendlyFirebaseError(err)) }
         }
@@ -409,7 +433,7 @@ class GliderViewModel(
             }
     }
 
-    // ---- Real-Time Ratings & Reviews ----
+    // ---- Real-Time Ratings & Reviews (Public) ----
 
     fun observeReviewsForApp(appId: String) {
         reviewsJob?.cancel()
@@ -439,38 +463,16 @@ class GliderViewModel(
             _isSubmittingReview.value = true
             repository.submitAppReview(
                 appId = appId,
+                profileId = profileId,
                 rating = rating,
                 comment = comment,
-                reviewerDisplayName = _userProfile.value?.displayName
+                reviewerDisplayName = _userProfile.value.displayName
             ).onSuccess {
                 _messages.tryEmit("Review saved.")
             }.onFailure { err ->
                 _messages.tryEmit(friendlyFirebaseError(err))
             }
             _isSubmittingReview.value = false
-        }
-    }
-
-    // ---- Stream Helpers ----
-
-    private fun startUserStreams(uid: String, user: com.google.firebase.auth.FirebaseUser) {
-        userStreamsJob?.cancel()
-        userStreamsJob = viewModelScope.launch {
-            launch {
-                repository.observeUserProfile(user)
-                    .catch { /* Keep fallback profile visible */ }
-                    .collect { profile -> _userProfile.value = profile }
-            }
-            launch {
-                repository.observeMyApps(uid)
-                    .map<List<PublishedApp>, UiState<List<PublishedApp>>> { UiState.Success(it) }
-                    .catch { error ->
-                        val fsErr = GliderRepository.findFirestoreError(error)
-                        if (fsErr == null && error is CancellationException) throw error
-                        emit(UiState.Error(friendlyFirebaseError(error)))
-                    }
-                    .collect { _myApps.value = it }
-            }
         }
     }
 }

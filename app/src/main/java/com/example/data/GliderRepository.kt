@@ -5,8 +5,6 @@ import android.net.Uri
 import android.util.Log
 import com.example.R
 import com.google.firebase.FirebaseApp
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -26,14 +24,10 @@ import java.util.UUID
 class GliderRepository(
     private val db: FirebaseFirestore?,
     private val storage: FirebaseStorage? = null,
-    private val auth: FirebaseAuth? = null,
     val firebaseInitError: String? = null
 ) {
-    val firebaseAuth: FirebaseAuth?
-        get() = auth
-
     val isFirebaseReady: Boolean
-        get() = db != null && auth != null
+        get() = db != null
 
     fun firebaseUnavailableMessage(): String =
         firebaseInitError
@@ -45,11 +39,7 @@ class GliderRepository(
     private fun requireStorage(): FirebaseStorage =
         storage ?: throw IllegalStateException(firebaseUnavailableMessage())
 
-    private fun requireSignedInUser(): FirebaseUser =
-        (auth ?: throw IllegalStateException(firebaseUnavailableMessage())).currentUser
-            ?: throw IllegalStateException("Please sign in with Google to continue.")
-
-    // ---- Real-Time Public Catalog ----
+    // ---- Real-Time Public Catalog (No Login Required) ----
 
     fun observePublishedApps(): Flow<List<PublishedApp>> = flow {
         val firestore = requireDb()
@@ -71,15 +61,15 @@ class GliderRepository(
         )
     }
 
-    fun observeMyApps(uid: String): Flow<List<PublishedApp>> = flow {
-        if (uid.isBlank()) {
+    fun observeMyApps(profileId: String): Flow<List<PublishedApp>> = flow {
+        if (profileId.isBlank()) {
             emit(emptyList())
             return@flow
         }
         val firestore = requireDb()
         emitAll(
             firestore.collection("published_apps")
-                .whereEqualTo("publisherUid", uid)
+                .whereEqualTo("publisherUid", profileId)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
@@ -96,9 +86,10 @@ class GliderRepository(
         )
     }
 
-    // ---- Direct Real-Time Upload (APK or ZIP, Open to Any Signed-In User) ----
+    // ---- Direct Real-Time Upload (APK or ZIP, Open to Everyone) ----
 
     suspend fun publishPackage(
+        profileId: String,
         fileUri: Uri,
         iconUri: Uri?,
         parsed: ParsedPackageInfo,
@@ -112,14 +103,11 @@ class GliderRepository(
         val appId = "app_${UUID.randomUUID().toString().replace("-", "").take(20)}"
         val docPath = "published_apps/$appId"
         return try {
-            val user = requireSignedInUser()
+            val safeProfileId = profileId.trim()
+            require(safeProfileId.isNotEmpty()) { "Device profile ID is missing." }
             val trimmedName = appName.trim()
             val trimmedVersion = versionName.trim().ifBlank { parsed.versionName.ifBlank { "1.0" } }
-            val trimmedDev = developerName.trim().ifBlank {
-                user.displayName?.takeIf { it.isNotBlank() }
-                    ?: user.email?.substringBefore('@')
-                    ?: "Creator"
-            }
+            val trimmedDev = developerName.trim().ifBlank { "Creator" }
             val trimmedDesc = description.trim().ifBlank { "Uploaded ${parsed.fileType.uppercase()} package" }
             require(trimmedName.length in 1..80) { "App name must be 1–80 characters." }
             require(category in AppConfig.UPLOAD_CATEGORIES) { "Please pick a valid category." }
@@ -129,7 +117,7 @@ class GliderRepository(
             var iconUrl: String? = null
             if (iconUri != null) {
                 onProgress(0L, parsed.fileSizeBytes, "Uploading app logo…")
-                val iconRef = storageClient.reference.child("apps/${user.uid}/$appId/icon.png")
+                val iconRef = storageClient.reference.child("apps/$safeProfileId/$appId/icon.png")
                 val iconMeta = StorageMetadata.Builder()
                     .setContentType("image/png")
                     .build()
@@ -138,7 +126,7 @@ class GliderRepository(
             }
 
             val ext = if (parsed.fileType.equals("zip", ignoreCase = true)) "zip" else "apk"
-            val storagePath = "apps/${user.uid}/$appId/package.$ext"
+            val storagePath = "apps/$safeProfileId/$appId/package.$ext"
             val packageRef = storageClient.reference.child(storagePath)
             val contentType = if (ext == "zip") {
                 "application/zip"
@@ -174,7 +162,7 @@ class GliderRepository(
                 "description" to trimmedDesc.take(4000),
                 "releaseNotes" to "Published directly to the store.",
                 "developerName" to trimmedDev.take(80),
-                "publisherUid" to user.uid,
+                "publisherUid" to safeProfileId,
                 "storagePath" to storagePath,
                 "downloadUrl" to downloadUrl,
                 "sha256" to parsed.sha256,
@@ -201,12 +189,11 @@ class GliderRepository(
         }
     }
 
-    suspend fun deleteApp(app: PublishedApp): Result<Unit> {
+    suspend fun deleteApp(profileId: String, app: PublishedApp): Result<Unit> {
         val docPath = "published_apps/${app.id}"
         return try {
-            val user = requireSignedInUser()
-            if (app.publisherUid != user.uid) {
-                return Result.failure(IllegalStateException("You can only delete apps you uploaded."))
+            if (app.publisherUid != profileId) {
+                return Result.failure(IllegalStateException("You can only delete apps uploaded from this device."))
             }
             if (app.storagePath.isNotBlank()) {
                 runCatching {
@@ -215,7 +202,7 @@ class GliderRepository(
             }
             if (!app.iconUrl.isNullOrBlank()) {
                 runCatching {
-                    requireStorage().reference.child("apps/${user.uid}/${app.id}/icon.png").delete().await()
+                    requireStorage().reference.child("apps/$profileId/${app.id}/icon.png").delete().await()
                 }
             }
             requireDb().collection("published_apps").document(app.id).delete().await()
@@ -230,7 +217,6 @@ class GliderRepository(
 
     suspend fun recordAppDownload(app: PublishedApp) {
         val firestore = db ?: return
-        if (auth?.currentUser == null) return
         runCatching {
             firestore.collection("published_apps").document(app.id).update(
                 mapOf(
@@ -243,7 +229,7 @@ class GliderRepository(
         }
     }
 
-    // ---- Real-Time Ratings & Reviews ----
+    // ---- Real-Time Public Ratings & Reviews ----
 
     fun observeAppReviews(appId: String): Flow<List<AppReview>> = flow {
         if (appId.isBlank()) {
@@ -274,29 +260,23 @@ class GliderRepository(
 
     suspend fun submitAppReview(
         appId: String,
+        profileId: String,
         rating: Int,
         comment: String,
         reviewerDisplayName: String?
     ): Result<Unit> {
-        val user = try {
-            requireSignedInUser()
-        } catch (e: Exception) {
-            return Result.failure(e)
-        }
-        val path = "published_apps/$appId/reviews/${user.uid}"
+        val path = "published_apps/$appId/reviews/$profileId"
         return try {
             val safeRating = rating.coerceIn(1, 5)
             val safeComment = comment.trim()
+            require(profileId.isNotBlank()) { "Device profile ID is missing." }
             require(safeComment.length in 1..1000) { "Write a short comment (1–1000 characters)." }
-            val reviewerName = (reviewerDisplayName?.takeIf { it.isNotBlank() }
-                ?: user.displayName?.takeIf { it.isNotBlank() }
-                ?: user.email?.substringBefore('@')
-                ?: "User").take(60)
+            val reviewerName = (reviewerDisplayName?.takeIf { it.isNotBlank() } ?: "Creator").take(60)
 
             val docRef = requireDb().collection("published_apps")
                 .document(appId)
                 .collection("reviews")
-                .document(user.uid)
+                .document(profileId)
             val existing = docRef.get().await()
             if (existing.exists()) {
                 docRef.update(
@@ -311,7 +291,7 @@ class GliderRepository(
             } else {
                 docRef.set(
                     mapOf(
-                        "reviewerUid" to user.uid,
+                        "reviewerUid" to profileId,
                         "reviewerName" to reviewerName,
                         "rating" to safeRating.toLong(),
                         "comment" to safeComment,
@@ -330,37 +310,35 @@ class GliderRepository(
         }
     }
 
-    // ---- Real-Time Editable User Profile & Avatar Photo ----
+    // ---- Real-Time Public Editable Profile & Avatar Photo (Zero Login, Zero PII) ----
 
-    fun observeUserProfile(user: FirebaseUser): Flow<UserProfile> = flow {
+    fun observeUserProfile(
+        profileId: String,
+        fallbackName: String,
+        fallbackBio: String,
+        fallbackPhotoUrl: String?
+    ): Flow<UserProfile> = flow {
         val firestore = requireDb()
-        val path = "users/${user.uid}"
+        val path = "users/$profileId"
         emitAll(
-            firestore.collection("users").document(user.uid)
+            firestore.collection("users").document(profileId)
                 .snapshots()
                 .map { snap ->
                     if (snap.exists()) {
                         UserProfile(
-                            uid = snap.getString("uid") ?: user.uid,
-                            email = snap.getString("email") ?: user.email,
-                            displayName = snap.getString("displayName")
-                                ?: user.displayName
-                                ?: user.email?.substringBefore('@')
-                                ?: "User",
+                            uid = snap.getString("uid") ?: profileId,
+                            displayName = snap.getString("displayName")?.takeIf { it.isNotBlank() } ?: fallbackName,
                             bio = snap.getString("bio").orEmpty(),
-                            photoUrl = snap.getString("photoUrl") ?: user.photoUrl?.toString(),
+                            photoUrl = snap.getString("photoUrl") ?: fallbackPhotoUrl,
                             createdAt = snap.getTimestamp("createdAt"),
                             updatedAt = snap.getTimestamp("updatedAt")
                         )
                     } else {
                         UserProfile(
-                            uid = user.uid,
-                            email = user.email,
-                            displayName = user.displayName
-                                ?: user.email?.substringBefore('@')
-                                ?: "User",
-                            bio = "",
-                            photoUrl = user.photoUrl?.toString()
+                            uid = profileId,
+                            displayName = fallbackName,
+                            bio = fallbackBio,
+                            photoUrl = fallbackPhotoUrl
                         )
                     }
                 }
@@ -373,62 +351,30 @@ class GliderRepository(
         )
     }
 
-    suspend fun ensureUserProfile(user: FirebaseUser): Result<Unit> {
-        val path = "users/${user.uid}"
-        return try {
-            val ref = requireDb().collection("users").document(user.uid)
-            val snap = ref.get().await()
-            if (!snap.exists()) {
-                val data = mutableMapOf<String, Any?>(
-                    "uid" to user.uid,
-                    "email" to user.email,
-                    "displayName" to (user.displayName?.takeIf { it.isNotBlank() }
-                        ?: user.email?.substringBefore('@')
-                        ?: "User").take(80),
-                    "bio" to "",
-                    "photoUrl" to user.photoUrl?.toString()?.takeIf { it.startsWith("https://") },
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                ref.set(data.filterValues { it != null }).await()
-            }
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
-        }
-    }
-
     suspend fun updateProfile(
+        profileId: String,
         displayName: String,
         bio: String,
         newPhotoUri: Uri?
     ): Result<UserProfile> {
-        val user = try {
-            requireSignedInUser()
-        } catch (e: Exception) {
-            return Result.failure(e)
-        }
-        val path = "users/${user.uid}"
+        val path = "users/$profileId"
         return try {
+            require(profileId.isNotBlank()) { "Device profile ID is missing." }
             val safeName = displayName.trim().take(80)
             require(safeName.isNotEmpty()) { "Display name cannot be empty." }
             val safeBio = bio.trim().take(300)
 
             var uploadedPhotoUrl: String? = null
             if (newPhotoUri != null) {
-                val avatarRef = requireStorage().reference.child("avatars/${user.uid}/profile.jpg")
+                val avatarRef = requireStorage().reference.child("avatars/$profileId/profile.jpg")
                 val meta = StorageMetadata.Builder()
                     .setContentType("image/jpeg")
                     .build()
                 avatarRef.putFile(newPhotoUri, meta).await()
-                val baseUrl = avatarRef.downloadUrl.await().toString()
-                uploadedPhotoUrl = baseUrl
+                uploadedPhotoUrl = avatarRef.downloadUrl.await().toString()
             }
 
-            val ref = requireDb().collection("users").document(user.uid)
+            val ref = requireDb().collection("users").document(profileId)
             val existing = ref.get().await()
             if (existing.exists()) {
                 val updates = mutableMapOf<String, Any>(
@@ -439,32 +385,28 @@ class GliderRepository(
                 if (uploadedPhotoUrl != null) {
                     updates["photoUrl"] = uploadedPhotoUrl
                 }
-                if (user.email != null) {
-                    updates["email"] = user.email!!
-                }
                 ref.update(updates).await()
             } else {
                 val createMap = mutableMapOf<String, Any>(
-                    "uid" to user.uid,
+                    "uid" to profileId,
                     "displayName" to safeName,
                     "bio" to safeBio,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                if (user.email != null) createMap["email"] = user.email!!
-                val finalPhoto = uploadedPhotoUrl ?: user.photoUrl?.toString()?.takeIf { it.startsWith("https://") }
-                if (finalPhoto != null) createMap["photoUrl"] = finalPhoto
+                if (uploadedPhotoUrl != null) {
+                    createMap["photoUrl"] = uploadedPhotoUrl
+                }
                 ref.set(createMap).await()
             }
 
             val fresh = ref.get().await()
             Result.success(
                 UserProfile(
-                    uid = user.uid,
-                    email = fresh.getString("email") ?: user.email,
+                    uid = profileId,
                     displayName = fresh.getString("displayName") ?: safeName,
                     bio = fresh.getString("bio") ?: safeBio,
-                    photoUrl = fresh.getString("photoUrl") ?: uploadedPhotoUrl ?: user.photoUrl?.toString()
+                    photoUrl = fresh.getString("photoUrl") ?: uploadedPhotoUrl
                 )
             )
         } catch (e: CancellationException) {
@@ -484,7 +426,7 @@ class GliderRepository(
                 if (app == null) {
                     val msg = "Firebase is not configured in this APK build (google-services.json missing). Add app/google-services.json in GitHub and rebuild."
                     Log.e("GliderStore", msg)
-                    return GliderRepository(db = null, storage = null, auth = null, firebaseInitError = msg)
+                    return GliderRepository(db = null, storage = null, firebaseInitError = msg)
                 }
                 val dbId = runCatching {
                     appContext.getString(R.string.firestore_database_id).trim()
@@ -495,12 +437,11 @@ class GliderRepository(
                     FirebaseFirestore.getInstance(app)
                 }
                 val storage = FirebaseStorage.getInstance(app)
-                val auth = FirebaseAuth.getInstance(app)
-                GliderRepository(db = db, storage = storage, auth = auth, firebaseInitError = null)
+                GliderRepository(db = db, storage = storage, firebaseInitError = null)
             } catch (e: Exception) {
                 val msg = "Firebase initialization failed: ${e.localizedMessage ?: "missing google-services.json"}"
                 Log.e("GliderStore", msg, e)
-                GliderRepository(db = null, storage = null, auth = null, firebaseInitError = msg)
+                GliderRepository(db = null, storage = null, firebaseInitError = msg)
             }
         }
 

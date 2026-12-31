@@ -108,13 +108,11 @@ fun CatalogScreen(
     onObserveReviews: (String) -> Unit,
     onStopObservingReviews: () -> Unit,
     onSubmitReview: (appId: String, rating: Int, comment: String) -> Unit,
-    onOpenSignIn: () -> Unit,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var selectedApp by remember { mutableStateOf<PublishedApp?>(null) }
-    val canSubmitReview = currentUserUid != null
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -138,7 +136,7 @@ fun CatalogScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("catalog_search_input"),
-                    placeholder = { Text("Search approved apps or packages") },
+                    placeholder = { Text("Search apps, ZIP files, or creators") },
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Outlined.Search,
@@ -195,7 +193,7 @@ fun CatalogScreen(
             when (appsState) {
                 is UiState.Loading -> {
                     item(key = "loading") {
-                        LoadingStatePanel(label = "Loading approved catalog from Firestore…")
+                        LoadingStatePanel(label = "Loading real-time catalog…")
                     }
                 }
                 is UiState.Error -> {
@@ -222,7 +220,7 @@ fun CatalogScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Approved Releases",
+                                    text = "Live Releases",
                                     style = MaterialTheme.typography.headlineSmall,
                                     color = MaterialTheme.colorScheme.onBackground
                                 )
@@ -267,7 +265,6 @@ fun CatalogScreen(
                 downloadState = downloadStates[app.id],
                 reviewsState = selectedAppReviews,
                 currentUserUid = currentUserUid,
-                canSubmitReview = canSubmitReview,
                 isSubmittingReview = isSubmittingReview,
                 onDownloadOrInstall = {
                     val dl = downloadStates[app.id]
@@ -279,10 +276,6 @@ fun CatalogScreen(
                 },
                 onRedownload = { onDownloadAndInstall(app) },
                 onSubmitReview = { rating, comment -> onSubmitReview(app.id, rating, comment) },
-                onRequireSignIn = {
-                    selectedApp = null
-                    onOpenSignIn()
-                },
                 onCopySha = {
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     clipboard.setPrimaryClip(ClipData.newPlainText("SHA-256", app.sha256))
@@ -359,13 +352,13 @@ private fun StoreHeroBanner() {
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Verified Android Releases",
+                text = "Open Real-Time App Store",
                 style = MaterialTheme.typography.headlineMedium.copy(color = Color.White),
                 maxLines = 2
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "Tested, reviewed, and ready to install with live progress and community ratings.",
+                text = "Upload any APK or ZIP, download with live progress, and share reviews instantly.",
                 style = MaterialTheme.typography.bodySmall.copy(color = Color(0xFFCBD5E1)),
                 modifier = Modifier.fillMaxWidth(0.76f)
             )
@@ -560,7 +553,7 @@ private fun EmptyCatalogCard(hasFilter: Boolean) {
                 text = if (hasFilter) {
                     "Try adjusting your search term or category filter."
                 } else {
-                    "Approved APKs from the Glider review queue appear here live from Firestore."
+                    "Uploaded APK and ZIP packages appear here live in real time. Open the Upload tab to share the first one."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -576,12 +569,10 @@ private fun AppDetailSheetContent(
     downloadState: DownloadProgressState?,
     reviewsState: UiState<List<AppReview>>,
     currentUserUid: String?,
-    canSubmitReview: Boolean,
     isSubmittingReview: Boolean,
     onDownloadOrInstall: () -> Unit,
     onRedownload: () -> Unit,
     onSubmitReview: (rating: Int, comment: String) -> Unit,
-    onRequireSignIn: () -> Unit,
     onCopySha: () -> Unit
 ) {
     val isDownloading = downloadState?.isDownloading == true
@@ -822,10 +813,8 @@ private fun AppDetailSheetContent(
             appId = app.id,
             reviewsState = reviewsState,
             currentUserUid = currentUserUid,
-            canSubmitReview = canSubmitReview,
             isSubmittingReview = isSubmittingReview,
-            onSubmitReview = onSubmitReview,
-            onRequireSignIn = onRequireSignIn
+            onSubmitReview = onSubmitReview
         )
 
         Text(

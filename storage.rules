@@ -3,10 +3,6 @@ rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
 
-    function isSignedIn() {
-      return request.auth != null;
-    }
-
     function isValidPackageUpload() {
       return request.resource.size > 0 &&
              request.resource.size <= 157286400 &&
@@ -29,11 +25,10 @@ service firebase.storage {
       allow read, write: if false;
     }
 
-    // Open app uploads (APK or ZIP + optional icon): public read, owner write/delete
-    match /apps/{uid}/{appId}/{fileName} {
+    // Public APK/ZIP uploads and optional icons (strict file extension, MIME, and size checks)
+    match /apps/{profileId}/{appId}/{fileName} {
       allow read: if true;
-      allow write: if isSignedIn() &&
-                      request.auth.uid == uid &&
+      allow write: if profileId.matches('^[a-zA-Z0-9_\\-]{1,128}$') &&
                       appId.matches('^[a-zA-Z0-9_\\-]{1,128}$') &&
                       (
                         request.resource == null ||
@@ -42,11 +37,10 @@ service firebase.storage {
                       );
     }
 
-    // Editable user profile avatars: public read, owner write/delete
-    match /avatars/{uid}/{fileName} {
+    // Public user profile avatars (strict image MIME and 5 MB limit)
+    match /avatars/{profileId}/{fileName} {
       allow read: if true;
-      allow write: if isSignedIn() &&
-                      request.auth.uid == uid &&
+      allow write: if profileId.matches('^[a-zA-Z0-9_\\-]{1,128}$') &&
                       (request.resource == null || isValidImageUpload());
     }
   }

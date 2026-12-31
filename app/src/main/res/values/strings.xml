@@ -4,8 +4,6 @@
     <string name="nav_catalog">Store</string>
     <string name="nav_upload">Upload</string>
     <string name="nav_profile">Profile</string>
-    <string name="sign_in_google">Continue with Google</string>
-    <string name="sign_out">Sign Out</string>
     <string name="retry">Retry</string>
     <string name="search_apps">Search apps or ZIP files</string>
     <string name="download_apk">Download</string>

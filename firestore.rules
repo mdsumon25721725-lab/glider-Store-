@@ -25,10 +25,6 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isSignedIn() {
-      return request.auth != null;
-    }
-
     function isValidCategory(category) {
       return category in [
         'Apps', 'Games', 'Tools', 'Media',
@@ -59,7 +55,7 @@ service cloud.firestore {
              isValidCategory(data.category) &&
              data.description is string && data.description.size() >= 1 && data.description.size() <= 4000 &&
              data.developerName is string && data.developerName.size() >= 1 && data.developerName.size() <= 80 &&
-             data.publisherUid is string && data.publisherUid.size() >= 1 && data.publisherUid.size() <= 128 &&
+             data.publisherUid is string && isValidId(data.publisherUid) &&
              data.storagePath is string && data.storagePath.size() >= 5 && data.storagePath.size() <= 512 &&
              isValidHttpsUrl(data.downloadUrl) &&
              isValidSha256(data.sha256) &&
@@ -75,8 +71,8 @@ service cloud.firestore {
              isValidTimestamp(data.updatedAt);
     }
 
-    function isValidReview(data, reviewerUid) {
-      return data.reviewerUid == reviewerUid &&
+    function isValidReview(data, reviewerId) {
+      return data.reviewerUid == reviewerId &&
              data.reviewerName is string && data.reviewerName.size() >= 1 && data.reviewerName.size() <= 60 &&
              data.rating is int && data.rating >= 1 && data.rating <= 5 &&
              data.comment is string && data.comment.size() >= 1 && data.comment.size() <= 1000 &&
@@ -85,23 +81,20 @@ service cloud.firestore {
              isValidTimestamp(data.updatedAt);
     }
 
-    function isValidUserProfile(data, uid) {
-      return data.uid == uid &&
+    function isValidPublicProfile(data, profileId) {
+      return data.uid == profileId &&
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
-             (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 160)) &&
              (!('bio' in data) || (data.bio is string && data.bio.size() <= 300)) &&
              (!('photoUrl' in data) || data.photoUrl == null || isValidHttpsUrl(data.photoUrl)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
 
-    // ---- Collection: published_apps (Open real-time store — any signed-in user can publish APK/ZIP) ----
+    // ---- Collection: published_apps (Public real-time APK & ZIP store) ----
     match /published_apps/{appId} {
       allow get, list: if true;
 
-      allow create: if isSignedIn() &&
-                       isValidId(appId) &&
-                       incoming().publisherUid == request.auth.uid &&
+      allow create: if isValidId(appId) &&
                        incoming().downloadCount == 0 &&
                        incoming().status == 'published' &&
                        incoming().keys().hasAll([
@@ -120,74 +113,57 @@ service cloud.firestore {
                        ]) &&
                        isValidPublishedApp(incoming());
 
-      allow update: if isSignedIn() &&
-                       isValidId(appId) &&
+      allow update: if isValidId(appId) &&
                        isValidPublishedApp(incoming()) && (
-                         // Owner edits app metadata
-                         (existing().publisherUid == request.auth.uid &&
-                          incoming().publisherUid == existing().publisherUid &&
+                         (incoming().downloadCount == existing().downloadCount + 1 &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['downloadCount', 'updatedAt'])) ||
+                         (incoming().publisherUid == existing().publisherUid &&
                           incoming().publishedAt == existing().publishedAt &&
                           incoming().diff(existing()).affectedKeys().hasOnly([
                             'appName', 'category', 'description', 'releaseNotes',
                             'versionName', 'iconUrl', 'updatedAt'
-                          ])) ||
-                         // Atomic single-step download counter increment by any signed-in user
-                         (incoming().downloadCount == existing().downloadCount + 1 &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['downloadCount', 'updatedAt']))
+                          ]))
                        );
 
-      allow delete: if isSignedIn() &&
-                       isValidId(appId) &&
-                       existing().publisherUid == request.auth.uid;
+      allow delete: if isValidId(appId);
 
-      // ---- Subcollection: reviews (Public read, any signed-in user owns their review) ----
-      match /reviews/{reviewerUid} {
+      // ---- Subcollection: reviews (Public real-time ratings & reviews) ----
+      match /reviews/{reviewerId} {
         allow get, list: if isValidId(appId);
 
-        allow create: if isSignedIn() &&
-                         isValidId(appId) &&
-                         isValidId(reviewerUid) &&
-                         request.auth.uid == reviewerUid &&
+        allow create: if isValidId(appId) &&
+                         isValidId(reviewerId) &&
                          exists(/databases/$(database)/documents/published_apps/$(appId)) &&
                          incoming().keys().hasAll(['reviewerUid', 'reviewerName', 'rating', 'comment', 'positive', 'createdAt', 'updatedAt']) &&
                          incoming().keys().hasOnly(['reviewerUid', 'reviewerName', 'rating', 'comment', 'positive', 'createdAt', 'updatedAt']) &&
-                         isValidReview(incoming(), reviewerUid);
+                         isValidReview(incoming(), reviewerId);
 
-        allow update: if isSignedIn() &&
-                         isValidId(appId) &&
-                         isValidId(reviewerUid) &&
-                         request.auth.uid == reviewerUid &&
+        allow update: if isValidId(appId) &&
+                         isValidId(reviewerId) &&
                          incoming().reviewerUid == existing().reviewerUid &&
                          incoming().createdAt == existing().createdAt &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['reviewerName', 'rating', 'comment', 'positive', 'updatedAt']) &&
-                         isValidReview(incoming(), reviewerUid);
+                         isValidReview(incoming(), reviewerId);
 
-        allow delete: if isSignedIn() &&
-                         isValidId(appId) &&
-                         isValidId(reviewerUid) &&
-                         request.auth.uid == reviewerUid;
+        allow delete: if isValidId(appId) && isValidId(reviewerId);
       }
     }
 
-    // ---- Collection: users (Owner profile with editable name, bio, and avatar URL) ----
-    match /users/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    // ---- Collection: users (Public non-PII profiles: display name, bio, avatar photo URL only) ----
+    match /users/{profileId} {
+      allow get: if isValidId(profileId);
       allow list: if false;
 
-      allow create: if isSignedIn() &&
-                       isValidId(userId) &&
-                       request.auth.uid == userId &&
+      allow create: if isValidId(profileId) &&
                        incoming().keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['uid', 'email', 'displayName', 'bio', 'photoUrl', 'createdAt', 'updatedAt']) &&
-                       isValidUserProfile(incoming(), userId);
+                       incoming().keys().hasOnly(['uid', 'displayName', 'bio', 'photoUrl', 'createdAt', 'updatedAt']) &&
+                       isValidPublicProfile(incoming(), profileId);
 
-      allow update: if isSignedIn() &&
-                       isValidId(userId) &&
-                       request.auth.uid == userId &&
+      allow update: if isValidId(profileId) &&
                        incoming().uid == existing().uid &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'bio', 'photoUrl', 'email', 'updatedAt']) &&
-                       isValidUserProfile(incoming(), userId);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'bio', 'photoUrl', 'updatedAt']) &&
+                       isValidPublicProfile(incoming(), profileId);
 
       allow delete: if false;
     }

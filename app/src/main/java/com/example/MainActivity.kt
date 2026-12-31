@@ -34,13 +34,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -49,8 +47,6 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.AppPreferences
 import com.example.data.GliderRepository
-import com.example.data.signOutSafely
-import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CatalogScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.SecurityLockScreen
@@ -61,7 +57,6 @@ import com.example.util.BiometricHelper
 import com.example.viewmodel.GliderViewModel
 import com.example.viewmodel.LaunchStage
 import com.example.viewmodel.StoreTab
-import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -100,8 +95,6 @@ private data class NavDestination(
 @Composable
 private fun GliderStoreApp(viewModel: GliderViewModel) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     val launchStage by viewModel.launchStage.collectAsStateWithLifecycle()
@@ -233,7 +226,7 @@ private fun GliderStoreApp(viewModel: GliderViewModel) {
                                         appsState = appsState,
                                         selectedCategory = selectedCategory,
                                         searchQuery = searchQuery,
-                                        currentUserUid = userProfile?.uid,
+                                        currentUserUid = userProfile.uid,
                                         downloadStates = downloadStates,
                                         reviewSummaries = reviewSummaries,
                                         selectedAppReviews = selectedAppReviews,
@@ -245,32 +238,20 @@ private fun GliderStoreApp(viewModel: GliderViewModel) {
                                         onObserveReviews = viewModel::observeReviewsForApp,
                                         onStopObservingReviews = viewModel::stopObservingReviews,
                                         onSubmitReview = viewModel::submitReview,
-                                        onOpenSignIn = { viewModel.selectTab(StoreTab.UPLOAD) },
                                         onNotify = viewModel::emitMessage,
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
 
                                 StoreTab.UPLOAD -> {
-                                    val profile = userProfile
-                                    if (profile == null) {
-                                        AuthScreen(
-                                            onGoogleSuccess = viewModel::onGoogleSignInSuccess,
-                                            onAuthMessage = viewModel::emitMessage,
-                                            title = "Sign in to Upload",
-                                            subtitle = "Use any Google account to upload APK or ZIP files directly in real time.",
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    } else {
-                                        UploadScreen(
-                                            uploadState = uploadState,
-                                            defaultDeveloperName = profile.displayName,
-                                            onPublishPackage = viewModel::publishPackage,
-                                            onClearUploadStatus = viewModel::clearUploadStatus,
-                                            onNotify = viewModel::emitMessage,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
+                                    UploadScreen(
+                                        uploadState = uploadState,
+                                        defaultDeveloperName = userProfile.displayName,
+                                        onPublishPackage = viewModel::publishPackage,
+                                        onClearUploadStatus = viewModel::clearUploadStatus,
+                                        onNotify = viewModel::emitMessage,
+                                        modifier = Modifier.weight(1f)
+                                    )
                                 }
 
                                 StoreTab.PROFILE -> {
@@ -284,13 +265,6 @@ private fun GliderStoreApp(viewModel: GliderViewModel) {
                                         onToggleLock = viewModel::setLockEnabled,
                                         onToggleDarkTheme = viewModel::toggleDarkTheme,
                                         onDeleteApp = viewModel::deleteApp,
-                                        onOpenSignIn = { viewModel.selectTab(StoreTab.UPLOAD) },
-                                        onSignOut = {
-                                            scope.launch {
-                                                signOutSafely(credentialManager)
-                                                viewModel.emitMessage("Signed out.")
-                                            }
-                                        },
                                         onNotify = viewModel::emitMessage,
                                         modifier = Modifier.weight(1f)
                                     )
