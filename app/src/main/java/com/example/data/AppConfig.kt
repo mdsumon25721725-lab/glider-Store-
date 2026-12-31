@@ -29,7 +29,9 @@ object AppConfig {
     val functionsBaseUrl: String
         get() {
             val raw = BuildConfig.GLIDER_FUNCTIONS_BASE_URL.trim().trimEnd('/')
-            return raw.ifBlank {
+            return if (raw.startsWith("https://", ignoreCase = true) && raw.length > "https://x".length) {
+                raw
+            } else {
                 "https://us-central1-$PROJECT_ID.cloudfunctions.net"
             }
         }
