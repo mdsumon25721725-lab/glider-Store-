@@ -1,5 +1,6 @@
 package com.example.data
 
+import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -90,7 +91,7 @@ class GliderCloudFunctionsClient(
         path = "/requestOtp",
         payload = JSONObject().apply {
             put("email", email.trim().lowercase())
-            put("appPackage", "com.aistudio.gliderstore.vqpmlx")
+            put("appPackage", BuildConfig.APPLICATION_ID)
         },
         bearerToken = null
     ) { body ->

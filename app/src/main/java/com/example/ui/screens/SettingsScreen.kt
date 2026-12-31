@@ -45,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.data.AppConfig
 import com.example.data.BackendHealthStatus
 import com.example.data.SessionProfile
@@ -281,7 +282,7 @@ fun SettingsScreen(
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         MonospaceMetadataRow(label = "Firebase Project", value = AppConfig.PROJECT_ID)
-                        MonospaceMetadataRow(label = "Package ID", value = "com.aistudio.gliderstore.vqpmlx")
+                        MonospaceMetadataRow(label = "Package ID", value = BuildConfig.APPLICATION_ID)
                         MonospaceMetadataRow(label = "Auth Domain", value = "@${AppConfig.ALLOWED_DOMAIN}")
                         MonospaceMetadataRow(label = "Functions URL", value = AppConfig.functionsBaseUrl)
 
