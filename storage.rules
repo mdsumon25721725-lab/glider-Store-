@@ -1,0 +1,63 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() &&
+             request.auth.token.email_verified == true &&
+             request.auth.token.email is string;
+    }
+
+    function isGliderMember() {
+      return isVerifiedEmail() &&
+             request.auth.token.email.lower().matches('^[^@\\s]+@glider\\.top$');
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+             request.auth.token.email_verified == true &&
+             request.auth.token.email is string &&
+             (request.auth.token.email.lower() == 'mdsumon25721725@glider.top' ||
+              request.auth.token.admin == true);
+    }
+
+    function isValidApkUpload() {
+      return request.resource.size > 0 &&
+             request.resource.size <= 157286400 &&
+             request.resource.contentType in [
+               'application/vnd.android.package-archive',
+               'application/octet-stream'
+             ];
+    }
+
+    // Default deny everything else
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // User APK submissions: strictly owner upload to submissions/{uid}/{submissionId}/app.apk
+    // Max 150 MB, APK content type. Readable by uploader, admin, or authenticated downloaders for approved items.
+    match /submissions/{uid}/{submissionId}/app.apk {
+      allow read: if isAdmin() || (isGliderMember() && request.auth.uid == uid);
+      allow create: if isGliderMember() &&
+                       request.auth.uid == uid &&
+                       submissionId.matches('^[a-zA-Z0-9_\\-]{1,128}$') &&
+                       isValidApkUpload();
+      allow update: if false; // APKs are immutable once submitted; create a new submission ID for updates
+      allow delete: if isAdmin() || (isGliderMember() && request.auth.uid == uid);
+    }
+
+    // Published catalog binaries copied by admin / Cloud Functions after approval
+    match /published/{appId}/app.apk {
+      allow read: if true;
+      allow write: if isAdmin() &&
+                      appId.matches('^[a-zA-Z0-9_\\-]{1,128}$') &&
+                      (request.resource == null || isValidApkUpload());
+    }
+  }
+}

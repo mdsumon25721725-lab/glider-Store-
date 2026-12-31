@@ -1,0 +1,163 @@
+{
+  "entities": {
+    "PublishedApp": {
+      "title": "PublishedApp",
+      "description": "Publicly distributed Android application approved by the Glider Store admin. Contains no user PII.",
+      "type": "object",
+      "properties": {
+        "appName": { "type": "string", "description": "Display name of the application (2-80 chars)" },
+        "packageName": { "type": "string", "description": "Android application package identifier" },
+        "versionName": { "type": "string", "description": "Human-readable version string" },
+        "versionCode": { "type": "integer", "description": "Monotonic Android version code" },
+        "category": {
+          "type": "string",
+          "enum": ["Productivity", "Developer Tools", "Utilities", "Communication", "Media", "Security", "Games"],
+          "description": "Store catalog category"
+        },
+        "description": { "type": "string", "description": "Full catalog description" },
+        "releaseNotes": { "type": "string", "description": "Release changelog summary" },
+        "developerName": { "type": "string", "description": "Public publisher display label" },
+        "publisherUid": { "type": "string", "description": "Firebase UID of the submitting member" },
+        "storagePath": { "type": "string", "description": "Firebase Storage path for the APK binary" },
+        "downloadUrl": { "type": "string", "description": "HTTPS download URL returned by Firebase Storage" },
+        "sha256": { "type": "string", "description": "Lowercase 64-char hex SHA-256 checksum of the APK binary" },
+        "fileSizeBytes": { "type": "integer", "description": "APK file size in bytes" },
+        "downloadCount": { "type": "integer", "description": "Total recorded downloads" },
+        "status": {
+          "type": "string",
+          "enum": ["published", "unpublished"],
+          "description": "Publication visibility state controlled strictly by admin"
+        },
+        "minSdk": { "type": "integer", "description": "Minimum Android API level required" },
+        "sourceSubmissionId": { "type": "string", "description": "Originating pending_submissions document ID" },
+        "publishedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" }
+      },
+      "required": [
+        "appName", "packageName", "versionName", "versionCode", "category",
+        "description", "releaseNotes", "developerName", "publisherUid",
+        "storagePath", "downloadUrl", "sha256", "fileSizeBytes",
+        "downloadCount", "status", "sourceSubmissionId", "publishedAt", "updatedAt"
+      ]
+    },
+    "PendingSubmission": {
+      "title": "PendingSubmission",
+      "description": "APK submission uploaded by an authenticated @glider.top member awaiting admin review.",
+      "type": "object",
+      "properties": {
+        "appName": { "type": "string", "description": "App display name (2-80 chars)" },
+        "packageName": { "type": "string", "description": "Parsed Android package identifier" },
+        "versionName": { "type": "string", "description": "Parsed Android versionName" },
+        "versionCode": { "type": "integer", "description": "Parsed Android versionCode" },
+        "category": {
+          "type": "string",
+          "enum": ["Productivity", "Developer Tools", "Utilities", "Communication", "Media", "Security", "Games"],
+          "description": "Requested store category"
+        },
+        "description": { "type": "string", "description": "Detailed app description" },
+        "releaseNotes": { "type": "string", "description": "Release notes for reviewers and users" },
+        "developerName": { "type": "string", "description": "Public developer label" },
+        "submitterUid": { "type": "string", "description": "Firebase Auth UID of uploader" },
+        "submitterEmail": { "type": "string", "description": "Verified @glider.top email of uploader" },
+        "storagePath": { "type": "string", "description": "Must equal submissions/{submitterUid}/{submissionId}/app.apk" },
+        "downloadUrl": { "type": "string", "description": "Firebase Storage HTTPS download URL" },
+        "sha256": { "type": "string", "description": "Lowercase 64-char hex SHA-256 checksum" },
+        "fileSizeBytes": { "type": "integer", "description": "APK byte length (1..157286400)" },
+        "minSdk": { "type": "integer", "description": "Parsed minimum Android SDK level" },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"],
+          "description": "Review queue status"
+        },
+        "reviewNote": { "type": "string", "description": "Optional admin review note" },
+        "reviewedByUid": { "type": "string", "description": "Admin UID who completed review" },
+        "reviewedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of admin review" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" }
+      },
+      "required": [
+        "appName", "packageName", "versionName", "versionCode", "category",
+        "description", "releaseNotes", "developerName", "submitterUid",
+        "submitterEmail", "storagePath", "downloadUrl", "sha256",
+        "fileSizeBytes", "status", "createdAt", "updatedAt"
+      ]
+    },
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Private member account profile scoped to owner and admin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID" },
+        "email": { "type": "string", "description": "Verified @glider.top email address" },
+        "displayName": { "type": "string", "description": "Member display name" },
+        "role": { "type": "string", "enum": ["member", "admin"], "description": "Server-controlled account role" },
+        "status": { "type": "string", "enum": ["active", "suspended"], "description": "Account status managed by admin" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" },
+        "lastSignInAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" }
+      },
+      "required": ["uid", "email", "displayName", "role", "status", "createdAt", "updatedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Server-managed trusted admin allowlist document.",
+      "type": "object",
+      "properties": {
+        "active": { "type": "boolean", "description": "Whether admin privileges are currently enabled" },
+        "email": { "type": "string", "description": "Verified admin email" },
+        "grantedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["active", "email"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable append-only internal activity record readable exclusively by admin.",
+      "type": "object",
+      "properties": {
+        "eventType": {
+          "type": "string",
+          "enum": [
+            "sign_in", "sign_out", "apk_submitted", "apk_downloaded",
+            "submission_approved", "submission_rejected", "app_published",
+            "app_unpublished", "user_status_updated"
+          ],
+          "description": "Classified event action"
+        },
+        "actorUid": { "type": "string", "description": "UID of authenticated actor" },
+        "actorEmail": { "type": "string", "description": "Verified email of actor" },
+        "targetType": { "type": "string", "description": "Resource type (session, submission, app, user)" },
+        "targetId": { "type": "string", "description": "Target document or resource identifier" },
+        "summary": { "type": "string", "description": "Concise factual description of the event" },
+        "source": { "type": "string", "enum": ["client", "server"], "description": "Origin of log entry" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" }
+      },
+      "required": ["eventType", "actorUid", "actorEmail", "targetType", "targetId", "summary", "source", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/published_apps/{appId}": {
+      "schema": { "$ref": "#/entities/PublishedApp" },
+      "description": "Publicly queryable approved apps catalog; writes strictly restricted to verified admin."
+    },
+    "/pending_submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/PendingSubmission" },
+      "description": "APK review queue; submitters read/create their own pending items, admin manages all."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Private member account records containing email PII; owner and admin read only."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Server-provisioned admin marker documents; client writes denied."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable append-only activity records; readable strictly by admin."
+    },
+    "/otp_challenges/{challengeId}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Server-only hashed OTP challenge records managed solely by Cloud Functions Admin SDK."
+    }
+  }
+}

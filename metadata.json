@@ -1,0 +1,6 @@
+{
+  "name": "Glider Store",
+  "description": "Real-backend Android APK distribution store powered by Firebase for @glider.top members with OTP authentication, APK upload review queue, and admin controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,21 @@
+# Keep Unix line endings for shell scripts and Gradle files on GitHub/CI
+gradlew text eol=lf
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.kt text eol=lf
+*.kts text eol=lf
+*.xml text eol=lf
+*.json text eol=lf
+*.rules text eol=lf
+*.base64 text eol=lf
+
+# Binary files
+*.jar binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ttf binary
+*.jks binary
+*.keystore binary

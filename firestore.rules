@@ -1,0 +1,359 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Global Security Helpers ----
+
+    function isValidId(id) {
+      return id is string &&
+             id.size() >= 1 &&
+             id.size() <= 128 &&
+             id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() &&
+             request.auth.token.email_verified == true &&
+             request.auth.token.email is string;
+    }
+
+    function isGliderMember() {
+      return isVerifiedEmail() &&
+             request.auth.token.email.lower().matches('^[^@\\s]+@glider\\.top$');
+    }
+
+    // Strict server-verified admin check: requires verified exact email OR trusted server-created admins/{uid} doc.
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email_verified == true &&
+         request.auth.token.email is string &&
+         request.auth.token.email.lower() == 'mdsumon25721725@glider.top') ||
+        (exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true)
+      );
+    }
+
+    function isValidCategory(category) {
+      return category in [
+        'Productivity', 'Developer Tools', 'Utilities',
+        'Communication', 'Media', 'Security', 'Games'
+      ];
+    }
+
+    function isValidSha256(hash) {
+      return hash is string && hash.matches('^[0-9a-f]{64}$');
+    }
+
+    function isValidPackageName(pkg) {
+      return pkg is string &&
+             pkg.size() >= 3 &&
+             pkg.size() <= 150 &&
+             pkg.matches('^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$');
+    }
+
+    function isValidHttpsUrl(url) {
+      return url is string &&
+             url.size() >= 10 &&
+             url.size() <= 2048 &&
+             url.matches('^https://.*');
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // ---- Validation Blueprints ----
+
+    function isValidPublishedApp(data) {
+      return data.appName is string && data.appName.size() >= 2 && data.appName.size() <= 80 &&
+             isValidPackageName(data.packageName) &&
+             data.versionName is string && data.versionName.size() >= 1 && data.versionName.size() <= 40 &&
+             data.versionCode is int && data.versionCode >= 1 &&
+             isValidCategory(data.category) &&
+             data.description is string && data.description.size() >= 10 && data.description.size() <= 4000 &&
+             data.releaseNotes is string && data.releaseNotes.size() >= 1 && data.releaseNotes.size() <= 2000 &&
+             data.developerName is string && data.developerName.size() >= 2 && data.developerName.size() <= 80 &&
+             data.publisherUid is string && data.publisherUid.size() >= 1 && data.publisherUid.size() <= 128 &&
+             data.storagePath is string && data.storagePath.size() >= 5 && data.storagePath.size() <= 512 &&
+             isValidHttpsUrl(data.downloadUrl) &&
+             isValidSha256(data.sha256) &&
+             data.fileSizeBytes is int && data.fileSizeBytes >= 1 && data.fileSizeBytes <= 157286400 &&
+             data.downloadCount is int && data.downloadCount >= 0 &&
+             data.status in ['published', 'unpublished'] &&
+             (!('minSdk' in data) || (data.minSdk is int && data.minSdk >= 1 && data.minSdk <= 40)) &&
+             data.sourceSubmissionId is string && isValidId(data.sourceSubmissionId) &&
+             isValidTimestamp(data.publishedAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSubmission(data, submissionId) {
+      return data.appName is string && data.appName.size() >= 2 && data.appName.size() <= 80 &&
+             isValidPackageName(data.packageName) &&
+             data.versionName is string && data.versionName.size() >= 1 && data.versionName.size() <= 40 &&
+             data.versionCode is int && data.versionCode >= 1 &&
+             isValidCategory(data.category) &&
+             data.description is string && data.description.size() >= 10 && data.description.size() <= 4000 &&
+             data.releaseNotes is string && data.releaseNotes.size() >= 1 && data.releaseNotes.size() <= 2000 &&
+             data.developerName is string && data.developerName.size() >= 2 && data.developerName.size() <= 80 &&
+             data.submitterUid is string && data.submitterUid.size() >= 1 && data.submitterUid.size() <= 128 &&
+             data.submitterEmail is string && data.submitterEmail.size() >= 12 && data.submitterEmail.size() <= 160 &&
+             data.submitterEmail.lower().matches('^[^@\\s]+@glider\\.top$') &&
+             data.storagePath == 'submissions/' + data.submitterUid + '/' + submissionId + '/app.apk' &&
+             isValidHttpsUrl(data.downloadUrl) &&
+             isValidSha256(data.sha256) &&
+             data.fileSizeBytes is int && data.fileSizeBytes >= 1 && data.fileSizeBytes <= 157286400 &&
+             (!('minSdk' in data) || (data.minSdk is int && data.minSdk >= 1 && data.minSdk <= 40)) &&
+             data.status in ['pending', 'approved', 'rejected'] &&
+             (!('reviewNote' in data) || data.reviewNote == null || (data.reviewNote is string && data.reviewNote.size() <= 1000)) &&
+             (!('reviewedByUid' in data) || data.reviewedByUid == null || (data.reviewedByUid is string && data.reviewedByUid.size() <= 128)) &&
+             (!('reviewedAt' in data) || data.reviewedAt == null || isValidTimestamp(data.reviewedAt)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidUserAccount(data) {
+      return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+             data.email is string && data.email.size() >= 12 && data.email.size() <= 160 &&
+             data.email.lower().matches('^[^@\\s]+@glider\\.top$') &&
+             data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 80 &&
+             data.role in ['member', 'admin'] &&
+             data.status in ['active', 'suspended'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt) &&
+             (!('lastSignInAt' in data) || data.lastSignInAt == null || isValidTimestamp(data.lastSignInAt));
+    }
+
+    function isValidAuditLog(data) {
+      return data.eventType in [
+               'sign_in', 'sign_out', 'apk_submitted', 'apk_downloaded',
+               'submission_approved', 'submission_rejected',
+               'app_published', 'app_unpublished', 'user_status_updated'
+             ] &&
+             data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
+             data.actorEmail is string && data.actorEmail.size() >= 12 && data.actorEmail.size() <= 160 &&
+             data.targetType is string && data.targetType in ['session', 'submission', 'app', 'user'] &&
+             data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
+             data.summary is string && data.summary.size() >= 3 && data.summary.size() <= 400 &&
+             data.source == 'client' &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isAdminEventType(eventType) {
+      return eventType in [
+        'submission_approved', 'submission_rejected',
+        'app_published', 'app_unpublished', 'user_status_updated'
+      ];
+    }
+
+    // ---- Collection: published_apps (Public catalog of approved apps only) ----
+    match /published_apps/{appId} {
+      allow get: if isValidId(appId) && (existing().status == 'published' || isAdmin());
+      allow list: if existing().status == 'published' || isAdmin();
+
+      allow create: if isAdmin() &&
+                       isValidId(appId) &&
+                       incoming().keys().hasAll([
+                         'appName', 'packageName', 'versionName', 'versionCode', 'category',
+                         'description', 'releaseNotes', 'developerName', 'publisherUid',
+                         'storagePath', 'downloadUrl', 'sha256', 'fileSizeBytes',
+                         'downloadCount', 'status', 'sourceSubmissionId', 'publishedAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'appName', 'packageName', 'versionName', 'versionCode', 'category',
+                         'description', 'releaseNotes', 'developerName', 'publisherUid',
+                         'storagePath', 'downloadUrl', 'sha256', 'fileSizeBytes',
+                         'downloadCount', 'status', 'minSdk', 'sourceSubmissionId',
+                         'publishedAt', 'updatedAt'
+                       ]) &&
+                       isValidPublishedApp(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(appId) &&
+                       isValidPublishedApp(incoming()) && (
+                         (isAdmin() &&
+                          incoming().sourceSubmissionId == existing().sourceSubmissionId &&
+                          incoming().publishedAt == existing().publishedAt &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'appName', 'versionName', 'versionCode', 'category',
+                            'description', 'releaseNotes', 'developerName',
+                            'storagePath', 'downloadUrl', 'sha256', 'fileSizeBytes',
+                            'minSdk', 'status', 'downloadCount', 'updatedAt'
+                          ])) ||
+                         // Atomic single-step download counter increment by signed-in @glider.top member
+                         (isGliderMember() &&
+                          existing().status == 'published' &&
+                          incoming().downloadCount == existing().downloadCount + 1 &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['downloadCount', 'updatedAt']))
+                       );
+
+      allow delete: if isAdmin() && isValidId(appId);
+    }
+
+    // ---- Collection: pending_submissions (APK upload & review queue) ----
+    match /pending_submissions/{submissionId} {
+      allow get: if isSignedIn() &&
+                    isValidId(submissionId) &&
+                    (existing().submitterUid == request.auth.uid || isAdmin());
+
+      allow list: if isSignedIn() &&
+                     (existing().submitterUid == request.auth.uid || isAdmin());
+
+      allow create: if isGliderMember() &&
+                       isValidId(submissionId) &&
+                       incoming().submitterUid == request.auth.uid &&
+                       incoming().submitterEmail.lower() == request.auth.token.email.lower() &&
+                       incoming().status == 'pending' &&
+                       incoming().keys().hasAll([
+                         'appName', 'packageName', 'versionName', 'versionCode', 'category',
+                         'description', 'releaseNotes', 'developerName', 'submitterUid',
+                         'submitterEmail', 'storagePath', 'downloadUrl', 'sha256',
+                         'fileSizeBytes', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'appName', 'packageName', 'versionName', 'versionCode', 'category',
+                         'description', 'releaseNotes', 'developerName', 'submitterUid',
+                         'submitterEmail', 'storagePath', 'downloadUrl', 'sha256',
+                         'fileSizeBytes', 'minSdk', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidSubmission(incoming(), submissionId);
+
+      allow update: if isSignedIn() &&
+                       isValidId(submissionId) &&
+                       isValidSubmission(incoming(), submissionId) && (
+                         // Tier 1: Admin review action (approve / reject)
+                         (isAdmin() &&
+                          incoming().submitterUid == existing().submitterUid &&
+                          incoming().submitterEmail == existing().submitterEmail &&
+                          incoming().storagePath == existing().storagePath &&
+                          incoming().sha256 == existing().sha256 &&
+                          incoming().createdAt == existing().createdAt &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'status', 'reviewNote', 'reviewedByUid', 'reviewedAt', 'updatedAt'
+                          ])) ||
+                         // Tier 2: Submitter edit metadata ONLY while still pending
+                         (isGliderMember() &&
+                          existing().submitterUid == request.auth.uid &&
+                          existing().status == 'pending' &&
+                          incoming().status == 'pending' &&
+                          incoming().submitterUid == existing().submitterUid &&
+                          incoming().submitterEmail == existing().submitterEmail &&
+                          incoming().storagePath == existing().storagePath &&
+                          incoming().sha256 == existing().sha256 &&
+                          incoming().createdAt == existing().createdAt &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'appName', 'description', 'releaseNotes', 'category', 'updatedAt'
+                          ]))
+                       );
+
+      allow delete: if isValidId(submissionId) && (
+                       isAdmin() ||
+                       (isGliderMember() &&
+                        existing().submitterUid == request.auth.uid &&
+                        existing().status == 'pending')
+                     );
+    }
+
+    // ---- Collection: users (Private member records containing email PII) ----
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isGliderMember() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().uid == request.auth.uid &&
+                       incoming().email.lower() == request.auth.token.email.lower() &&
+                       // Prevent self-assigned admin role; only Cloud Functions / trusted admin doc grants admin
+                       incoming().role == 'member' &&
+                       incoming().status == 'active' &&
+                       incoming().keys().hasAll([
+                         'uid', 'email', 'displayName', 'role', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'uid', 'email', 'displayName', 'role', 'status',
+                         'createdAt', 'updatedAt', 'lastSignInAt'
+                       ]) &&
+                       isValidUserAccount(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserAccount(incoming()) && (
+                         // Tier 1: Admin manages member status
+                         (isAdmin() &&
+                          incoming().uid == existing().uid &&
+                          incoming().email == existing().email &&
+                          incoming().role == existing().role &&
+                          incoming().createdAt == existing().createdAt &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'displayName', 'status', 'updatedAt', 'lastSignInAt'
+                          ])) ||
+                         // Tier 2: Owner updates display name / last sign-in timestamp (cannot change role/status)
+                         (isGliderMember() &&
+                          request.auth.uid == userId &&
+                          incoming().uid == existing().uid &&
+                          incoming().email == existing().email &&
+                          incoming().role == existing().role &&
+                          incoming().status == existing().status &&
+                          incoming().createdAt == existing().createdAt &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'displayName', 'updatedAt', 'lastSignInAt'
+                          ]))
+                       );
+
+      allow delete: if false;
+    }
+
+    // ---- Collection: admins (Server-managed trusted admin markers) ----
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && isValidId(adminUid) && (request.auth.uid == adminUid || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // ---- Collection: audit_logs (Append-only internal events; Admin read-only) ----
+    match /audit_logs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+
+      allow create: if isGliderMember() &&
+                       isValidId(logId) &&
+                       incoming().actorUid == request.auth.uid &&
+                       incoming().actorEmail.lower() == request.auth.token.email.lower() &&
+                       incoming().keys().hasAll([
+                         'eventType', 'actorUid', 'actorEmail',
+                         'targetType', 'targetId', 'summary', 'source', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'eventType', 'actorUid', 'actorEmail',
+                         'targetType', 'targetId', 'summary', 'source', 'createdAt'
+                       ]) &&
+                       isValidAuditLog(incoming()) &&
+                       (!isAdminEventType(incoming().eventType) || isAdmin());
+
+      allow update, delete: if false;
+    }
+
+    // ---- Collection: otp_challenges (Cloud Functions Admin SDK only) ----
+    match /otp_challenges/{challengeId} {
+      allow read, write: if false;
+    }
+  }
+}

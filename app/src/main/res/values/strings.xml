@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">Glider Store</string>
+    <string name="brand_tagline">Verified APK distribution for @glider.top</string>
+    <string name="nav_catalog">Store</string>
+    <string name="nav_submit">Submit</string>
+    <string name="nav_admin">Console</string>
+    <string name="nav_settings">Settings</string>
+    <string name="sign_in_title">Sign in to Glider Store</string>
+    <string name="sign_in_subtitle">Enter your @glider.top email to receive a one-time verification code from Glider Mail.</string>
+    <string name="email_label">Glider Email</string>
+    <string name="email_placeholder">you@glider.top</string>
+    <string name="send_code">Send Verification Code</string>
+    <string name="verify_code">Verify &amp; Sign In</string>
+    <string name="otp_label">6-Digit Verification Code</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="sign_out">Sign Out</string>
+    <string name="retry">Retry</string>
+    <string name="search_apps">Search verified apps</string>
+    <string name="browse_apk">Select .apk File</string>
+    <string name="submit_apk">Upload for Review</string>
+    <string name="download_apk">Download APK</string>
+    <string name="copy_sha256">Copy SHA-256</string>
+    <string name="mode_user">User Mode</string>
+    <string name="mode_admin">Admin Mode</string>
+</resources>
