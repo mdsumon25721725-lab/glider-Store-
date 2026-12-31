@@ -128,21 +128,36 @@ jobs:
         run: |
           set -euo pipefail
           if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
-            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n ' | base64 -d > /tmp/google-services.json
+            TRIMMED="$(printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | sed 's/^[[:space:]]*//')"
+            if [[ "$TRIMMED" == "{"* ]]; then
+              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" > /tmp/google-services.json
+            else
+              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n ' | base64 -d > /tmp/google-services.json || true
+            fi
             if [ -s /tmp/google-services.json ] && grep -q '"project_id"' /tmp/google-services.json; then
               mv /tmp/google-services.json app/google-services.json
               echo "Restored app/google-services.json from GitHub Secret."
             else
-              echo "::warning::GOOGLE_SERVICES_JSON_BASE64 secret was invalid; keeping repository app/google-services.json."
+              echo "::warning::GOOGLE_SERVICES_JSON_BASE64 secret was invalid (expected raw JSON or base64 of app/google-services.json)."
               rm -f /tmp/google-services.json
             fi
-          elif [ -f "app/google-services.json" ]; then
-            echo "Using repository app/google-services.json."
+          fi
+
+          if [ -f "app/google-services.json" ]; then
+            if grep -q '"com.gliderstore.hub.xz92"' app/google-services.json; then
+              echo "Verified app/google-services.json includes com.gliderstore.hub.xz92."
+            else
+              echo "::warning::app/google-services.json does not contain com.gliderstore.hub.xz92 — update it from AI Studio."
+              {
+                echo "### Outdated google-services.json"
+                echo "The \`app/google-services.json\` file is missing package \`com.gliderstore.hub.xz92\`. Replace it with the latest file from AI Studio."
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
           else
-            echo "::warning::app/google-services.json not found — APK will launch cleanly, but live Firebase features require GOOGLE_SERVICES_JSON_BASE64."
+            echo "::warning::app/google-services.json not found — APK will launch cleanly, but live Firebase features require app/google-services.json or GOOGLE_SERVICES_JSON_BASE64."
             {
               echo "### Firebase Config Missing"
-              echo "Add repository secret \`GOOGLE_SERVICES_JSON_BASE64\` (base64 of \`app/google-services.json\`) to enable live Firestore catalog, Storage uploads, and Authentication in GitHub-built APKs."
+              echo "Upload \`app/google-services.json\` to the \`app/\` folder in GitHub OR add it (raw JSON or base64) as repository secret \`GOOGLE_SERVICES_JSON_BASE64\`, then re-run this workflow."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
