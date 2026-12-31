@@ -45,7 +45,6 @@ jobs:
           SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)
           if [ -n "$SDKMANAGER" ]; then
             echo "Found sdkmanager: $SDKMANAGER"
-            chmod +x "$SDKMANAGER"
             PACKAGES_TO_INSTALL=()
             if [ ! -d "$SDK_ROOT/platform-tools" ]; then
               PACKAGES_TO_INSTALL+=("platform-tools")
@@ -64,9 +63,9 @@ jobs:
             fi
           fi
 
-          # Bridge minor-version naming mismatch (android-37.0 vs android-37) if present
+          # Bridge minor-version naming mismatch (android-37.0 vs android-37) if writable
           if [ -d "$SDK_ROOT/platforms/android-37.0" ] && [ ! -e "$SDK_ROOT/platforms/android-37" ]; then
-            ln -s "$SDK_ROOT/platforms/android-37.0" "$SDK_ROOT/platforms/android-37"
+            ln -s "$SDK_ROOT/platforms/android-37.0" "$SDK_ROOT/platforms/android-37" 2>/dev/null || true
           fi
 
           echo "Installed platforms:"
