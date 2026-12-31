@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import com.example.R
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.DocumentSnapshot
@@ -24,19 +25,32 @@ import kotlinx.coroutines.tasks.await
 import java.util.UUID
 
 class GliderRepository(
-    private val db: FirebaseFirestore,
-    private val storage: FirebaseStorage = FirebaseStorage.getInstance(),
-    private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
+    private val db: FirebaseFirestore?,
+    private val storage: FirebaseStorage? = null,
+    private val auth: FirebaseAuth? = null,
+    val firebaseInitError: String? = null,
     val functionsClient: GliderCloudFunctionsClient = GliderCloudFunctionsClient()
 ) {
-    constructor(context: Context) : this(
-        db = FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
-    )
+    val firebaseAuth: FirebaseAuth?
+        get() = auth
+
+    val isFirebaseReady: Boolean
+        get() = db != null && auth != null
+
+    fun firebaseUnavailableMessage(): String =
+        firebaseInitError ?: "Firebase is not configured in this APK build (google-services.json missing). Re-build after setting GOOGLE_SERVICES_JSON_BASE64 in GitHub Secrets."
+
+    private fun requireDb(): FirebaseFirestore =
+        db ?: throw IllegalStateException(firebaseUnavailableMessage())
+
+    private fun requireStorage(): FirebaseStorage =
+        storage ?: throw IllegalStateException(firebaseUnavailableMessage())
+
+    private fun requireAuth(): FirebaseAuth =
+        auth ?: throw IllegalStateException(firebaseUnavailableMessage())
 
     private fun requireSignedInUser(): FirebaseUser =
-        auth.currentUser
+        requireAuth().currentUser
             ?: throw IllegalStateException("Authentication required to perform this action.")
 
     private suspend fun requireIdToken(): String {
@@ -59,7 +73,7 @@ class GliderRepository(
                 if (claimAdmin) {
                     true
                 } else {
-                    val adminDoc = db.collection("admins").document(user.uid).get().await()
+                    val adminDoc = requireDb().collection("admins").document(user.uid).get().await()
                     if (adminDoc.exists()) {
                         adminDoc.getBoolean("active") == true
                     } else {
@@ -76,7 +90,7 @@ class GliderRepository(
             canUpload = serverAdmin
         } else if (AppConfig.isGliderEmail(email) && emailVerified) {
             canUpload = try {
-                val userDoc = db.collection("users").document(user.uid).get().await()
+                val userDoc = requireDb().collection("users").document(user.uid).get().await()
                 userDoc.exists() &&
                     userDoc.getString("status") == "active" &&
                     userDoc.getBoolean("uploadAccess") == true
@@ -107,7 +121,7 @@ class GliderRepository(
                     IllegalStateException("Only verified @${AppConfig.ALLOWED_DOMAIN} accounts are permitted.")
                 )
             }
-            val ref = db.collection("users").document(user.uid)
+            val ref = requireDb().collection("users").document(user.uid)
             val snap = ref.get().await()
             if (!snap.exists()) {
                 val displayName = user.displayName?.takeIf { it.length in 2..80 }
@@ -150,22 +164,26 @@ class GliderRepository(
 
     // ---- Public Catalog Queries (approved published_apps only) ----
 
-    fun observePublishedApps(): Flow<List<PublishedApp>> =
-        db.collection("published_apps")
-            .whereEqualTo("status", "published")
-            .snapshots()
-            .map { snapshot ->
-                snapshot.toObjects(
-                    PublishedApp::class.java,
-                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                ).sortedByDescending { it.publishedAt?.seconds ?: 0L }
-            }
-            .catch { error ->
-                val fsErr = findFirestoreError(error)
-                if (fsErr == null && error is CancellationException) throw error
-                handleFirestoreError(fsErr ?: error, OperationType.LIST, "published_apps")
-                throw error
-            }
+    fun observePublishedApps(): Flow<List<PublishedApp>> = flow {
+        val firestore = requireDb()
+        emitAll(
+            firestore.collection("published_apps")
+                .whereEqualTo("status", "published")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        PublishedApp::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.publishedAt?.seconds ?: 0L }
+                }
+                .catch { error ->
+                    val fsErr = findFirestoreError(error)
+                    if (fsErr == null && error is CancellationException) throw error
+                    handleFirestoreError(fsErr ?: error, OperationType.LIST, "published_apps")
+                    throw error
+                }
+        )
+    }
 
     // ---- Real-Time Ratings & Reviews Subcollection ----
 
@@ -174,9 +192,10 @@ class GliderRepository(
             emit(emptyList())
             return@flow
         }
+        val firestore = requireDb()
         val path = "published_apps/$appId/reviews"
         emitAll(
-            db.collection("published_apps")
+            firestore.collection("published_apps")
                 .document(appId)
                 .collection("reviews")
                 .snapshots()
@@ -200,7 +219,9 @@ class GliderRepository(
         rating: Int,
         comment: String
     ): Result<Unit> {
-        val uid = auth.currentUser?.uid
+        val firebaseAuth = auth
+            ?: return Result.failure(IllegalStateException(firebaseUnavailableMessage()))
+        val uid = firebaseAuth.currentUser?.uid
             ?: return Result.failure(IllegalStateException("Sign in with @${AppConfig.ALLOWED_DOMAIN} to rate & review."))
         val path = "published_apps/$appId/reviews/$uid"
         return try {
@@ -217,7 +238,7 @@ class GliderRepository(
             val reviewerName = (user.displayName?.takeIf { it.isNotBlank() }
                 ?: email.substringBefore('@')).take(60).padEnd(2, '_')
 
-            val docRef = db.collection("published_apps")
+            val docRef = requireDb().collection("published_apps")
                 .document(appId)
                 .collection("reviews")
                 .document(uid)
@@ -268,8 +289,9 @@ class GliderRepository(
             emit(emptyList())
             return@flow
         }
+        val firestore = requireDb()
         emitAll(
-            db.collection("pending_submissions")
+            firestore.collection("pending_submissions")
                 .whereEqualTo("submitterUid", uid)
                 .snapshots()
                 .map { snapshot ->
@@ -281,7 +303,7 @@ class GliderRepository(
                 .catch { error ->
                     val fsErr = findFirestoreError(error)
                     if (fsErr == null && error is CancellationException) throw error
-                    if (auth.currentUser?.uid == uid) {
+                    if (auth?.currentUser?.uid == uid) {
                         handleFirestoreError(fsErr ?: error, OperationType.LIST, "pending_submissions")
                     }
                     throw error
@@ -323,7 +345,7 @@ class GliderRepository(
             require(parsed.fileSizeBytes in 1..AppConfig.MAX_APK_BYTES) { "APK exceeds 150 MB limit." }
 
             val storagePath = "submissions/${user.uid}/$submissionId/app.apk"
-            val storageRef = storage.reference.child(storagePath)
+            val storageRef = requireStorage().reference.child(storagePath)
             val metadata = StorageMetadata.Builder()
                 .setContentType("application/vnd.android.package-archive")
                 .setCustomMetadata("submissionId", submissionId)
@@ -367,7 +389,7 @@ class GliderRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             docPath = "pending_submissions/$submissionId"
-            db.collection("pending_submissions").document(submissionId).set(payload).await()
+            requireDb().collection("pending_submissions").document(submissionId).set(payload).await()
 
             recordInternalEvent(
                 eventType = "apk_submitted",
@@ -420,7 +442,7 @@ class GliderRepository(
             var iconUrl: String? = null
             if (iconUri != null) {
                 onProgress(0L, parsed.fileSizeBytes, "Uploading app logo…")
-                val iconRef = storage.reference.child("published/$appId/icon.png")
+                val iconRef = requireStorage().reference.child("published/$appId/icon.png")
                 val iconMeta = StorageMetadata.Builder()
                     .setContentType("image/png")
                     .build()
@@ -429,7 +451,7 @@ class GliderRepository(
             }
 
             val storagePath = "published/$appId/app.apk"
-            val apkRef = storage.reference.child(storagePath)
+            val apkRef = requireStorage().reference.child(storagePath)
             val apkMeta = StorageMetadata.Builder()
                 .setContentType("application/vnd.android.package-archive")
                 .setCustomMetadata("packageName", parsed.packageName)
@@ -473,7 +495,7 @@ class GliderRepository(
             if (iconUrl != null) {
                 baseMap["iconUrl"] = iconUrl
             }
-            db.collection("published_apps").document(appId).set(baseMap).await()
+            requireDb().collection("published_apps").document(appId).set(baseMap).await()
 
             recordInternalEvent(
                 eventType = "app_published",
@@ -500,10 +522,10 @@ class GliderRepository(
 
             if (submission.storagePath.isNotBlank()) {
                 runCatching {
-                    storage.reference.child(submission.storagePath).delete().await()
+                    requireStorage().reference.child(submission.storagePath).delete().await()
                 }
             }
-            db.collection("pending_submissions").document(submission.id).delete().await()
+            requireDb().collection("pending_submissions").document(submission.id).delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -518,10 +540,11 @@ class GliderRepository(
     suspend fun recordAppDownload(app: PublishedApp): Result<Unit> {
         val docPath = "published_apps/${app.id}"
         return try {
-            val user = auth.currentUser
-            if (user != null && AppConfig.isGliderEmail(user.email) && user.isEmailVerified) {
+            val user = auth?.currentUser
+            val firestore = db
+            if (user != null && firestore != null && AppConfig.isGliderEmail(user.email) && user.isEmailVerified) {
                 runCatching {
-                    db.collection("published_apps").document(app.id).update(
+                    firestore.collection("published_apps").document(app.id).update(
                         mapOf(
                             "downloadCount" to FieldValue.increment(1L),
                             "updatedAt" to FieldValue.serverTimestamp()
@@ -547,7 +570,7 @@ class GliderRepository(
     }
 
     suspend fun recordAppInstallLaunched(app: PublishedApp) {
-        val user = auth.currentUser ?: return
+        val user = auth?.currentUser ?: return
         if (!AppConfig.isGliderEmail(user.email) || !user.isEmailVerified) return
         recordInternalEvent(
             eventType = "apk_install_launched",
@@ -563,7 +586,7 @@ class GliderRepository(
         targetId: String,
         summary: String
     ) {
-        val user = auth.currentUser ?: return
+        val user = auth?.currentUser ?: return
         val email = user.email?.trim()?.lowercase() ?: return
         if (!AppConfig.isGliderEmail(email) || !user.isEmailVerified) return
 
@@ -582,10 +605,11 @@ class GliderRepository(
             if (fnResult.isSuccess) return
         }
 
+        val firestore = db ?: return
         val logId = "evt_${UUID.randomUUID().toString().replace("-", "").take(20)}"
         val path = "audit_logs/$logId"
         try {
-            db.collection("audit_logs").document(logId).set(
+            firestore.collection("audit_logs").document(logId).set(
                 mapOf(
                     "eventType" to eventType,
                     "actorUid" to user.uid,
@@ -607,74 +631,86 @@ class GliderRepository(
 
     // ---- Admin-Only Streams & Server-Enforced Actions ----
 
-    fun observeAllSubmissionsAdmin(): Flow<List<PendingSubmission>> =
-        db.collection("pending_submissions")
-            .snapshots()
-            .map { snapshot ->
-                snapshot.toObjects(
-                    PendingSubmission::class.java,
-                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                ).sortedWith(
-                    compareBy<PendingSubmission> { if (it.status == "pending") 0 else 1 }
-                        .thenByDescending { it.createdAt?.seconds ?: 0L }
-                )
-            }
-            .catch { error ->
-                val fsErr = findFirestoreError(error)
-                if (fsErr == null && error is CancellationException) throw error
-                handleFirestoreError(fsErr ?: error, OperationType.LIST, "pending_submissions")
-                throw error
-            }
+    fun observeAllSubmissionsAdmin(): Flow<List<PendingSubmission>> = flow {
+        emitAll(
+            requireDb().collection("pending_submissions")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        PendingSubmission::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedWith(
+                        compareBy<PendingSubmission> { if (it.status == "pending") 0 else 1 }
+                            .thenByDescending { it.createdAt?.seconds ?: 0L }
+                    )
+                }
+                .catch { error ->
+                    val fsErr = findFirestoreError(error)
+                    if (fsErr == null && error is CancellationException) throw error
+                    handleFirestoreError(fsErr ?: error, OperationType.LIST, "pending_submissions")
+                    throw error
+                }
+        )
+    }
 
-    fun observeAllAppsAdmin(): Flow<List<PublishedApp>> =
-        db.collection("published_apps")
-            .snapshots()
-            .map { snapshot ->
-                snapshot.toObjects(
-                    PublishedApp::class.java,
-                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                ).sortedByDescending { it.updatedAt?.seconds ?: it.publishedAt?.seconds ?: 0L }
-            }
-            .catch { error ->
-                val fsErr = findFirestoreError(error)
-                if (fsErr == null && error is CancellationException) throw error
-                handleFirestoreError(fsErr ?: error, OperationType.LIST, "published_apps")
-                throw error
-            }
+    fun observeAllAppsAdmin(): Flow<List<PublishedApp>> = flow {
+        emitAll(
+            requireDb().collection("published_apps")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        PublishedApp::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.updatedAt?.seconds ?: it.publishedAt?.seconds ?: 0L }
+                }
+                .catch { error ->
+                    val fsErr = findFirestoreError(error)
+                    if (fsErr == null && error is CancellationException) throw error
+                    handleFirestoreError(fsErr ?: error, OperationType.LIST, "published_apps")
+                    throw error
+                }
+        )
+    }
 
-    fun observeAllUsersAdmin(): Flow<List<UserAccount>> =
-        db.collection("users")
-            .snapshots()
-            .map { snapshot ->
-                snapshot.toObjects(
-                    UserAccount::class.java,
-                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                ).sortedByDescending { it.lastSignInAt?.seconds ?: it.createdAt?.seconds ?: 0L }
-            }
-            .catch { error ->
-                val fsErr = findFirestoreError(error)
-                if (fsErr == null && error is CancellationException) throw error
-                handleFirestoreError(fsErr ?: error, OperationType.LIST, "users")
-                throw error
-            }
+    fun observeAllUsersAdmin(): Flow<List<UserAccount>> = flow {
+        emitAll(
+            requireDb().collection("users")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        UserAccount::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.lastSignInAt?.seconds ?: it.createdAt?.seconds ?: 0L }
+                }
+                .catch { error ->
+                    val fsErr = findFirestoreError(error)
+                    if (fsErr == null && error is CancellationException) throw error
+                    handleFirestoreError(fsErr ?: error, OperationType.LIST, "users")
+                    throw error
+                }
+        )
+    }
 
-    fun observeAuditLogsAdmin(): Flow<List<AuditLogRecord>> =
-        db.collection("audit_logs")
-            .orderBy("createdAt", Query.Direction.DESCENDING)
-            .limit(100)
-            .snapshots()
-            .map { snapshot ->
-                snapshot.toObjects(
-                    AuditLogRecord::class.java,
-                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                )
-            }
-            .catch { error ->
-                val fsErr = findFirestoreError(error)
-                if (fsErr == null && error is CancellationException) throw error
-                handleFirestoreError(fsErr ?: error, OperationType.LIST, "audit_logs")
-                throw error
-            }
+    fun observeAuditLogsAdmin(): Flow<List<AuditLogRecord>> = flow {
+        emitAll(
+            requireDb().collection("audit_logs")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(100)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        AuditLogRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    val fsErr = findFirestoreError(error)
+                    if (fsErr == null && error is CancellationException) throw error
+                    handleFirestoreError(fsErr ?: error, OperationType.LIST, "audit_logs")
+                    throw error
+                }
+        )
+    }
 
     suspend fun approveSubmissionAdmin(submissionId: String, reviewNote: String): Result<String> =
         try {
@@ -722,7 +758,7 @@ class GliderRepository(
             val fnRes = functionsClient.setUserUploadAccess(token, userId, uploadAccess)
             if (fnRes.isSuccess) return fnRes
             // If Cloud Function isn't deployed, still enforce strictly via Firestore admin security rules
-            db.collection("users").document(userId).update(
+            requireDb().collection("users").document(userId).update(
                 mapOf(
                     "uploadAccess" to uploadAccess,
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -743,6 +779,34 @@ class GliderRepository(
         }
 
     companion object {
+        fun create(context: Context): GliderRepository {
+            val appContext = context.applicationContext
+            return try {
+                val app = FirebaseApp.getApps(appContext).firstOrNull()
+                    ?: FirebaseApp.initializeApp(appContext)
+                if (app == null) {
+                    val msg = "Firebase is not configured in this APK build (google-services.json missing). Add GOOGLE_SERVICES_JSON_BASE64 in GitHub Secrets and rebuild."
+                    Log.e("GliderStore", msg)
+                    return GliderRepository(db = null, storage = null, auth = null, firebaseInitError = msg)
+                }
+                val dbId = runCatching {
+                    appContext.getString(R.string.firestore_database_id).trim()
+                }.getOrDefault("")
+                val db = if (dbId.isNotEmpty()) {
+                    FirebaseFirestore.getInstance(app, dbId)
+                } else {
+                    FirebaseFirestore.getInstance(app)
+                }
+                val storage = FirebaseStorage.getInstance(app)
+                val auth = FirebaseAuth.getInstance(app)
+                GliderRepository(db = db, storage = storage, auth = auth, firebaseInitError = null)
+            } catch (e: Exception) {
+                val msg = "Firebase initialization failed: ${e.localizedMessage ?: "missing google-services.json"}"
+                Log.e("GliderStore", msg, e)
+                GliderRepository(db = null, storage = null, auth = null, firebaseInitError = msg)
+            }
+        }
+
         fun findFirestoreError(error: Throwable): FirebaseFirestoreException? =
             generateSequence(error) { it.cause }
                 .filterIsInstance<FirebaseFirestoreException>()

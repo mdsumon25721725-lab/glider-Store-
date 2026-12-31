@@ -13,6 +13,7 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
@@ -38,6 +39,10 @@ fun onGoogleSignInClicked(
 ) {
     val activity = context.findActivity() ?: run {
         onAuthError("Unable to launch Google Sign-In without an Activity context.")
+        return
+    }
+    if (FirebaseApp.getApps(context).isEmpty()) {
+        onAuthError("Firebase is not configured in this APK build (google-services.json missing).")
         return
     }
     val clientId = try {
@@ -106,7 +111,7 @@ suspend fun signOutSafely(
         } catch (e: Exception) {
             Log.w("Auth", "Failed to clear credential state: ${e.message}")
         } finally {
-            Firebase.auth.signOut()
+            runCatching { Firebase.auth.signOut() }
         }
     }
 }

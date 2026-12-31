@@ -20,9 +20,7 @@ import com.example.data.UiState
 import com.example.data.UploadProgressState
 import com.example.data.UserAccount
 import com.example.data.friendlyFirebaseError
-import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -58,7 +56,7 @@ sealed interface OtpFlowState {
 
 class GliderViewModel(
     private val repository: GliderRepository,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth? = repository.firebaseAuth
 ) : ViewModel() {
 
     private val _session = MutableStateFlow<SessionProfile?>(null)
@@ -183,12 +181,12 @@ class GliderViewModel(
     }
 
     init {
-        auth.addAuthStateListener(authListener)
+        auth?.addAuthStateListener(authListener)
     }
 
     override fun onCleared() {
         super.onCleared()
-        auth.removeAuthStateListener(authListener)
+        auth?.removeAuthStateListener(authListener)
         stopAllStreams()
     }
 
@@ -436,7 +434,9 @@ class GliderViewModel(
             }
             val tokenPayload = verifyResult.getOrNull() ?: return@launch
             try {
-                val authResult = auth.signInWithCustomToken(tokenPayload.customToken).await()
+                val firebaseAuth = auth
+                    ?: throw IllegalStateException(repository.firebaseUnavailableMessage())
+                val authResult = firebaseAuth.signInWithCustomToken(tokenPayload.customToken).await()
                 val user = authResult.user
                     ?: throw IllegalStateException("Firebase Auth returned no user session.")
                 val profile = repository.resolveSessionProfile(user)
@@ -459,7 +459,7 @@ class GliderViewModel(
     }
 
     fun onGoogleSignInSuccess() {
-        val user = auth.currentUser ?: return
+        val user = auth?.currentUser ?: return
         viewModelScope.launch {
             repository.ensureMemberProfile(user)
                 .onFailure { err -> _messages.tryEmit(friendlyFirebaseError(err)) }
@@ -480,7 +480,7 @@ class GliderViewModel(
     }
 
     suspend fun prepareSignOut() {
-        val user = auth.currentUser
+        val user = auth?.currentUser
         if (user != null && AppConfig.isGliderEmail(user.email)) {
             repository.recordInternalEvent(
                 eventType = "sign_out",

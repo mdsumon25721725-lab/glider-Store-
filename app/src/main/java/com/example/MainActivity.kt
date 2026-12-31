@@ -71,7 +71,7 @@ class MainActivity : ComponentActivity() {
                         val app = checkNotNull(this[APPLICATION_KEY]) {
                             "APPLICATION_KEY missing from CreationExtras"
                         }
-                        GliderViewModel(GliderRepository(app))
+                        GliderViewModel(GliderRepository.create(app))
                     }
                 }
             )

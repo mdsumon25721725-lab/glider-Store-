@@ -139,7 +139,11 @@ jobs:
           elif [ -f "app/google-services.json" ]; then
             echo "Using repository app/google-services.json."
           else
-            echo "::warning::app/google-services.json not found."
+            echo "::warning::app/google-services.json not found — APK will launch cleanly, but live Firebase features require GOOGLE_SERVICES_JSON_BASE64."
+            {
+              echo "### Firebase Config Missing"
+              echo "Add repository secret \`GOOGLE_SERVICES_JSON_BASE64\` (base64 of \`app/google-services.json\`) to enable live Firestore catalog, Storage uploads, and Authentication in GitHub-built APKs."
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Ensure gradlew is executable
