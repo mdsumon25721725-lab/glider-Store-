@@ -546,6 +546,17 @@ class GliderRepository(
         }
     }
 
+    suspend fun recordAppInstallLaunched(app: PublishedApp) {
+        val user = auth.currentUser ?: return
+        if (!AppConfig.isGliderEmail(user.email) || !user.isEmailVerified) return
+        recordInternalEvent(
+            eventType = "apk_install_launched",
+            targetType = "app",
+            targetId = app.id,
+            summary = "Launched installer for ${app.appName} v${app.versionName}"
+        )
+    }
+
     suspend fun recordInternalEvent(
         eventType: String,
         targetType: String,

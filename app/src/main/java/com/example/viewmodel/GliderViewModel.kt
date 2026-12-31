@@ -301,6 +301,9 @@ class GliderViewModel(
                 }
                 repository.recordAppDownload(app)
                 ApkDownloader.launchInstaller(appCtx, apkFile)
+                    .onSuccess {
+                        viewModelScope.launch { repository.recordAppInstallLaunched(app) }
+                    }
                     .onFailure { err ->
                         _messages.tryEmit(
                             "Downloaded ${app.appName}. Tap Install or allow installing unknown apps (${err.localizedMessage ?: "installer blocked"})."
@@ -331,6 +334,9 @@ class GliderViewModel(
             return
         }
         ApkDownloader.launchInstaller(context.applicationContext, file)
+            .onSuccess {
+                viewModelScope.launch { repository.recordAppInstallLaunched(app) }
+            }
             .onFailure { err ->
                 _messages.tryEmit("Unable to launch installer: ${err.localizedMessage ?: "Check install permission."}")
             }

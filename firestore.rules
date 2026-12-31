@@ -165,7 +165,7 @@ service cloud.firestore {
 
     function isValidAuditLog(data) {
       return data.eventType in [
-               'sign_in', 'sign_out', 'apk_submitted', 'apk_downloaded',
+               'sign_in', 'sign_out', 'apk_submitted', 'apk_downloaded', 'apk_install_launched',
                'submission_approved', 'submission_rejected',
                'app_published', 'app_unpublished',
                'user_status_updated', 'user_upload_access_updated',

@@ -143,6 +143,7 @@ async function writeAuditLog(params: {
     | "sign_out"
     | "apk_submitted"
     | "apk_downloaded"
+    | "apk_install_launched"
     | "submission_approved"
     | "submission_rejected"
     | "app_published"
@@ -774,6 +775,7 @@ export const recordEvent = onRequest({ region: "us-central1" }, async (req, res)
       "sign_out",
       "apk_submitted",
       "apk_downloaded",
+      "apk_install_launched",
       "review_submitted",
     ];
     const allowedTargets = ["session", "submission", "app", "user", "review"];
