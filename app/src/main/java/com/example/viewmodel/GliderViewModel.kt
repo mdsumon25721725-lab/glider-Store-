@@ -480,7 +480,11 @@ class GliderViewModel(
                 }
                 ApkDownloader.launchFile(context, file, app.fileType)
                     .onFailure { err ->
-                        _messages.tryEmit(err.localizedMessage ?: "Download complete. Tap Open to continue.")
+                        val msg = err.localizedMessage ?: "Download complete. Tap Install Now to continue."
+                        _downloadStates.update {
+                            it + (app.id to (it[app.id] ?: DownloadProgressState()).copy(error = msg))
+                        }
+                        _messages.tryEmit(msg)
                     }
             }.onFailure { err ->
                 _downloadStates.update {
@@ -506,8 +510,17 @@ class GliderViewModel(
             return
         }
         ApkDownloader.launchFile(context, file, app.fileType)
+            .onSuccess {
+                _downloadStates.update {
+                    it + (app.id to (it[app.id] ?: DownloadProgressState()).copy(error = null))
+                }
+            }
             .onFailure { err ->
-                _messages.tryEmit(err.localizedMessage ?: "Could not open file.")
+                val msg = err.localizedMessage ?: "Could not open file."
+                _downloadStates.update {
+                    it + (app.id to (it[app.id] ?: DownloadProgressState()).copy(error = msg))
+                }
+                _messages.tryEmit(msg)
             }
     }
 

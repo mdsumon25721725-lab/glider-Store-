@@ -1,7 +1,11 @@
 package com.example.data
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -141,8 +145,29 @@ object ApkDownloader {
 
     fun launchFile(context: Context, file: File, fileType: String): Result<Unit> {
         return try {
+            if (!file.exists() || file.length() <= 0L) {
+                return Result.failure(IllegalStateException("Downloaded file is missing. Please re-download."))
+            }
+
             val isZip = file.extension.equals("zip", ignoreCase = true) ||
                 (fileType.equals("zip", ignoreCase = true) && !file.extension.equals("apk", ignoreCase = true))
+
+            // On Android 8.0+, guide user directly to the "Install unknown apps" toggle if not yet granted.
+            if (!isZip && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                !context.packageManager.canRequestPackageInstalls()
+            ) {
+                val settingsIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                runCatching { context.startActivity(settingsIntent) }
+                return Result.failure(
+                    IllegalStateException("Turn ON 'Allow from this source' in Settings, then return and tap Install Now.")
+                )
+            }
+
             val uri = FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",
@@ -151,6 +176,7 @@ object ApkDownloader {
             val mime = if (isZip) "application/zip" else "application/vnd.android.package-archive"
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, mime)
+                clipData = ClipData.newRawUri("package", uri)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
@@ -164,7 +190,12 @@ object ApkDownloader {
             context.startActivity(finalIntent)
             Result.success(Unit)
         } catch (e: Exception) {
-            Result.failure(e)
+            Result.failure(
+                IllegalStateException(
+                    "Unable to open installer: ${e.localizedMessage ?: "Try re-downloading the APK."}",
+                    e
+                )
+            )
         }
     }
 }
