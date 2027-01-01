@@ -107,8 +107,16 @@ fun GliderAppGlyph(
             maxLines = 1
         )
         if (!iconUrl.isNullOrBlank() && iconUrl.startsWith("https://", ignoreCase = true)) {
+            val ctx = LocalContext.current
+            val request = coil.request.ImageRequest.Builder(ctx)
+                .data(iconUrl)
+                .addHeader("User-Agent", "GliderStoreAndroid/1.0")
+                .crossfade(true)
+                .diskCachePolicy(coil.request.CachePolicy.ENABLED)
+                .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
+                .build()
             AsyncImage(
-                model = iconUrl,
+                model = request,
                 contentDescription = "$appName logo",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier

@@ -28,6 +28,15 @@ data class PublishedApp(
     val updatedAt: Timestamp? = null
 )
 
+private const val SEVEN_DAYS_SECONDS = 7L * 24L * 60L * 60L
+
+fun PublishedApp.isNewRelease(nowSeconds: Long = System.currentTimeMillis() / 1000L): Boolean {
+    val pub = publishedAt?.seconds ?: return true
+    return (nowSeconds - pub) in -300L..SEVEN_DAYS_SECONDS
+}
+
+fun PublishedApp.isUpdatedRelease(): Boolean = versionCode > 1L
+
 data class AppReview(
     @DocumentId val id: String = "",
     val reviewerUid: String = "",

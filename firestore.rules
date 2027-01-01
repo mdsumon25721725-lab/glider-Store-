@@ -120,8 +120,10 @@ service cloud.firestore {
                          (incoming().publisherUid == existing().publisherUid &&
                           incoming().publishedAt == existing().publishedAt &&
                           incoming().diff(existing()).affectedKeys().hasOnly([
-                            'appName', 'category', 'description', 'releaseNotes',
-                            'versionName', 'iconUrl', 'updatedAt'
+                            'appName', 'packageName', 'category', 'description', 'releaseNotes',
+                            'versionName', 'versionCode', 'minSdk', 'iconUrl',
+                            'storagePath', 'downloadUrl', 'sha256', 'fileSizeBytes',
+                            'fileType', 'fileName', 'updatedAt'
                           ]))
                        );
 

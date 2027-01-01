@@ -81,6 +81,8 @@ import com.example.data.DownloadProgressState
 import com.example.data.PublishedApp
 import com.example.data.ReviewSummary
 import com.example.data.UiState
+import com.example.data.isNewRelease
+import com.example.data.isUpdatedRelease
 import com.example.ui.components.ErrorStateCard
 import com.example.ui.components.GliderAppGlyph
 import com.example.ui.components.LoadingStatePanel
@@ -113,7 +115,14 @@ fun CatalogScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var selectedApp by remember { mutableStateOf<PublishedApp?>(null) }
+    var selectedAppId by remember { mutableStateOf<String?>(null) }
+    var lastSelectedSnapshot by remember { mutableStateOf<PublishedApp?>(null) }
+    val filterChips = remember { listOf("All", "New") + AppConfig.UPLOAD_CATEGORIES }
+    val selectedApp = remember(selectedAppId, appsState, lastSelectedSnapshot) {
+        val id = selectedAppId ?: return@remember null
+        (appsState as? UiState.Success)?.data?.firstOrNull { it.id == id }
+            ?: lastSelectedSnapshot?.takeIf { it.id == id }
+    }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -175,12 +184,12 @@ fun CatalogScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    items(AppConfig.CATEGORIES, key = { it }) { category ->
+                    items(filterChips, key = { it }) { category ->
                         val selected = category == selectedCategory
                         FilterChip(
                             selected = selected,
                             onClick = { onCategorySelected(category) },
-                            label = { Text(category) },
+                            label = { Text(if (category == "New") "New (7d)" else category) },
                             modifier = Modifier.testTag("category_chip_${category.lowercase().replace(" ", "_")}"),
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -238,7 +247,10 @@ fun CatalogScreen(
                                 app = app,
                                 downloadState = downloadStates[app.id],
                                 ratingSummary = reviewSummaries[app.id],
-                                onClick = { selectedApp = app }
+                                onClick = {
+                                    lastSelectedSnapshot = app
+                                    selectedAppId = app.id
+                                }
                             )
                         }
                     }
@@ -258,7 +270,10 @@ fun CatalogScreen(
         }
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
-            onDismissRequest = { selectedApp = null },
+            onDismissRequest = {
+                selectedAppId = null
+                lastSelectedSnapshot = null
+            },
             sheetState = sheetState,
             containerColor = MaterialTheme.colorScheme.surface
         ) {
@@ -422,6 +437,19 @@ private fun PublishedAppCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
+                        if (app.isNewRelease()) {
+                            StatusPill(
+                                label = "NEW",
+                                containerColor = Color(0xFF10B981).copy(alpha = 0.2f),
+                                contentColor = Color(0xFF10B981)
+                            )
+                        } else if (app.isUpdatedRelease()) {
+                            StatusPill(
+                                label = "UPDATED",
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
                     }
                     Text(
                         text = "${app.developerName} · ${app.category}",
@@ -635,6 +663,19 @@ private fun AppDetailSheetContent(
                         containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                         contentColor = MaterialTheme.colorScheme.onTertiaryContainer
                     )
+                    if (app.isNewRelease()) {
+                        StatusPill(
+                            label = "NEW",
+                            containerColor = Color(0xFF10B981).copy(alpha = 0.2f),
+                            contentColor = Color(0xFF10B981)
+                        )
+                    } else if (app.isUpdatedRelease()) {
+                        StatusPill(
+                            label = "UPDATED",
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
                 }
             }
         }
@@ -679,7 +720,7 @@ private fun AppDetailSheetContent(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "APK Size",
+                    text = if (app.fileType.equals("zip", ignoreCase = true)) "ZIP Size" else "APK Size",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

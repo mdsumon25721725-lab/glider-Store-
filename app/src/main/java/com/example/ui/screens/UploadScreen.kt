@@ -122,6 +122,18 @@ fun UploadScreen(
         }
     }
 
+    LaunchedEffect(uploadState.successAppId) {
+        if (!uploadState.successAppId.isNullOrBlank()) {
+            selectedFileUri = null
+            selectedIconUri = null
+            parsedInfo = null
+            directUrl = ""
+            appName = ""
+            versionName = "1.0"
+            description = ""
+        }
+    }
+
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -242,6 +254,22 @@ fun UploadScreen(
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
                                     )
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(4.dp)
+                                            .size(20.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(androidx.compose.ui.graphics.Color(0xFF10B981)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = "Logo attached",
+                                            tint = androidx.compose.ui.graphics.Color.White,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
                                 } else {
                                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                         Icon(

@@ -27,19 +27,24 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material3.AlertDialog
@@ -51,6 +56,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -61,6 +67,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,13 +80,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.example.data.ApkInspector
 import com.example.data.AppConfig
+import com.example.data.ParsedPackageInfo
 import com.example.data.PublishedApp
 import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.ui.components.StatusPill
 import com.example.util.BiometricHelper
 import com.example.util.Formatters
+import kotlinx.coroutines.launch
 
 @Composable
 fun ProfileScreen(
@@ -90,13 +101,25 @@ fun ProfileScreen(
     darkTheme: Boolean,
     backupStatus: String,
     recoveryCode: String,
+    isUpdatingApp: Boolean,
+    updateStatusLabel: String,
     onSaveProfile: (displayName: String, bio: String, newPhotoUri: Uri?) -> Unit,
     onToggleLock: (Boolean) -> Unit,
     onToggleDarkTheme: () -> Unit,
     onSaveBackupNow: () -> Unit,
     onRestoreBackupUri: (Uri) -> Unit,
     onRestoreRecoveryCode: (String) -> Unit,
-    onUpdateApp: (app: PublishedApp, name: String, version: String, category: String, description: String, iconUri: Uri?) -> Unit,
+    onUpdateApp: (
+        app: PublishedApp,
+        name: String,
+        version: String,
+        category: String,
+        description: String,
+        releaseNotes: String,
+        iconUri: Uri?,
+        fileUri: Uri?,
+        parsedInfo: ParsedPackageInfo?
+    ) -> Unit,
     onDeleteApp: (PublishedApp) -> Unit,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -190,8 +213,15 @@ fun ProfileScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (displayModel != null) {
+                                        val req = remember(displayModel, context) {
+                                            ImageRequest.Builder(context)
+                                                .data(displayModel)
+                                                .addHeader("User-Agent", "GliderStoreAndroid/1.0")
+                                                .crossfade(true)
+                                                .build()
+                                        }
                                         AsyncImage(
-                                            model = displayModel,
+                                            model = req,
                                             contentDescription = "Profile photo",
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
@@ -513,11 +543,35 @@ fun ProfileScreen(
             }
 
             item(key = "my_uploads_header") {
-                Text(
-                    text = "My Uploads",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "My Uploads",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    if (isUpdatingApp) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(MaterialTheme.shapes.medium)
+                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = updateStatusLabel.ifBlank { "Updating app…" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                            )
+                        }
+                    }
+                }
             }
 
             when (myAppsState) {
@@ -638,8 +692,9 @@ fun ProfileScreen(
         EditAppDialog(
             app = target,
             onDismiss = { editingApp = null },
-            onSave = { name, version, category, description, newIconUri ->
-                onUpdateApp(target, name, version, category, description, newIconUri)
+            onNotify = onNotify,
+            onSave = { name, version, category, description, releaseNotes, newIconUri, newFileUri, newParsedInfo ->
+                onUpdateApp(target, name, version, category, description, releaseNotes, newIconUri, newFileUri, newParsedInfo)
                 editingApp = null
             }
         )
@@ -683,13 +738,30 @@ fun ProfileScreen(
 private fun EditAppDialog(
     app: PublishedApp,
     onDismiss: () -> Unit,
-    onSave: (name: String, version: String, category: String, description: String, iconUri: Uri?) -> Unit
+    onNotify: (String) -> Unit,
+    onSave: (
+        name: String,
+        version: String,
+        category: String,
+        description: String,
+        releaseNotes: String,
+        iconUri: Uri?,
+        fileUri: Uri?,
+        parsedInfo: ParsedPackageInfo?
+    ) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
     var name by remember(app.id) { mutableStateOf(app.appName) }
     var version by remember(app.id) { mutableStateOf(app.versionName) }
     var category by remember(app.id) { mutableStateOf(app.category) }
     var description by remember(app.id) { mutableStateOf(app.description) }
+    var releaseNotes by remember(app.id) { mutableStateOf("") }
     var newIconUri by remember(app.id) { mutableStateOf<Uri?>(null) }
+    var newFileUri by remember(app.id) { mutableStateOf<Uri?>(null) }
+    var newParsedInfo by remember(app.id) { mutableStateOf<ParsedPackageInfo?>(null) }
+    var inspectingFile by remember(app.id) { mutableStateOf(false) }
 
     val iconPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -697,11 +769,36 @@ private fun EditAppDialog(
         if (uri != null) newIconUri = uri
     }
 
+    val packagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            inspectingFile = true
+            scope.launch {
+                ApkInspector.inspect(context, uri)
+                    .onSuccess { info ->
+                        newFileUri = uri
+                        newParsedInfo = info
+                        if (info.versionName.isNotBlank()) {
+                            version = info.versionName
+                        }
+                    }
+                    .onFailure { err ->
+                        onNotify(err.localizedMessage ?: "Pick a valid .apk or .zip file.")
+                    }
+                inspectingFile = false
+            }
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Edit App") },
+        title = { Text("Edit / Update App") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -720,8 +817,15 @@ private fun EditAppDialog(
                     ) {
                         val model: Any? = newIconUri ?: app.iconUrl
                         if (model != null) {
+                            val req = remember(model, context) {
+                                ImageRequest.Builder(context)
+                                    .data(model)
+                                    .addHeader("User-Agent", "GliderStoreAndroid/1.0")
+                                    .crossfade(true)
+                                    .build()
+                            }
                             AsyncImage(
-                                model = model,
+                                model = req,
                                 contentDescription = "App logo",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
@@ -735,11 +839,68 @@ private fun EditAppDialog(
                         }
                     }
                     Text(
-                        text = "Tap logo to update icon",
+                        text = if (newIconUri != null) "New logo selected ✓" else "Tap logo to add or update icon",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (newIconUri != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+
+                OutlinedButton(
+                    onClick = {
+                        packagePicker.launch(
+                            arrayOf(
+                                "application/vnd.android.package-archive",
+                                "application/zip",
+                                "application/x-zip-compressed",
+                                "application/octet-stream",
+                                "*/*"
+                            )
+                        )
+                    },
+                    enabled = !inspectingFile,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("replace_package_button")
+                ) {
+                    if (inspectingFile) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Reading file…")
+                    } else {
+                        Icon(Icons.Outlined.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (newParsedInfo == null) "Replace APK / ZIP (Optional)" else "Change Selected File")
+                    }
+                }
+
+                newParsedInfo?.let { info ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.small)
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (info.fileType == "zip") Icons.Outlined.FolderZip else Icons.Rounded.Android,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "${info.fileName} (${Formatters.fileSize(info.fileSizeBytes)})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -764,6 +925,15 @@ private fun EditAppDialog(
                     }
                 }
                 OutlinedTextField(
+                    value = releaseNotes,
+                    onValueChange = { releaseNotes = it },
+                    label = { Text("What's New / Update Notes") },
+                    placeholder = { Text("Bug fixes, new features…") },
+                    minLines = 2,
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
                     value = description,
                     onValueChange = { description = it },
                     label = { Text("Description") },
@@ -775,10 +945,12 @@ private fun EditAppDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(name, version, category, description, newIconUri) },
-                enabled = name.isNotBlank()
+                onClick = {
+                    onSave(name, version, category, description, releaseNotes, newIconUri, newFileUri, newParsedInfo)
+                },
+                enabled = name.isNotBlank() && !inspectingFile
             ) {
-                Text("Save")
+                Text(if (newFileUri != null) "Publish Update" else "Save")
             }
         },
         dismissButton = {

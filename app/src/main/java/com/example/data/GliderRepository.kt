@@ -58,15 +58,6 @@ class GliderRepository(
         }
     }
 
-    private fun detectImageMimeAndExt(uri: Uri): Pair<String, String> {
-        val mime = appContext?.contentResolver?.getType(uri).orEmpty().lowercase()
-        return when {
-            mime == "image/jpeg" || mime == "image/jpg" -> "image/jpeg" to "jpg"
-            mime == "image/webp" -> "image/webp" to "webp"
-            else -> "image/png" to "png"
-        }
-    }
-
     private fun sha256Of(input: String): String {
         val digest = MessageDigest.getInstance("SHA-256")
         return digest.digest(input.toByteArray(Charsets.UTF_8))
@@ -149,19 +140,13 @@ class GliderRepository(
 
             var iconUrl: String? = null
             if (iconUri != null) {
+                val ctx = appContext ?: throw IllegalStateException("App context is unavailable.")
                 onProgress(0L, parsed.fileSizeBytes, "Uploading app logo…")
-                val (iconMime, iconExt) = detectImageMimeAndExt(iconUri)
-                val tempIcon = copyUriToTempFile(iconUri, "upload_icon", iconExt)
-                try {
-                    val uploadedIcon = FreeFileUploader.uploadImage(
-                        imageFile = tempIcon,
-                        mimeType = iconMime,
-                        fileName = "icon_${appId}.$iconExt"
-                    ).getOrThrow()
-                    iconUrl = uploadedIcon
-                } finally {
-                    tempIcon.delete()
-                }
+                iconUrl = FreeFileUploader.prepareAndUploadImage(
+                    context = ctx,
+                    uri = iconUri,
+                    fileNamePrefix = "icon_${appId}"
+                ).getOrThrow()
             }
 
             val ext = if (parsed.fileType.equals("zip", ignoreCase = true)) "zip" else "apk"
@@ -251,18 +236,13 @@ class GliderRepository(
 
             var iconUrl: String? = null
             if (iconUri != null) {
+                val ctx = appContext ?: throw IllegalStateException("App context is unavailable.")
                 onProgress(0L, 100L, "Uploading app logo…")
-                val (iconMime, iconExt) = detectImageMimeAndExt(iconUri)
-                val tempIcon = copyUriToTempFile(iconUri, "upload_icon", iconExt)
-                try {
-                    iconUrl = FreeFileUploader.uploadImage(
-                        imageFile = tempIcon,
-                        mimeType = iconMime,
-                        fileName = "icon_${appId}.$iconExt"
-                    ).getOrThrow()
-                } finally {
-                    tempIcon.delete()
-                }
+                iconUrl = FreeFileUploader.prepareAndUploadImage(
+                    context = ctx,
+                    uri = iconUri,
+                    fileNamePrefix = "icon_${appId}"
+                ).getOrThrow()
             }
 
             onProgress(50L, 100L, "Checking file link…")
@@ -323,7 +303,11 @@ class GliderRepository(
         newVersionName: String,
         newCategory: String,
         newDescription: String,
-        newIconUri: Uri?
+        newReleaseNotes: String = "",
+        newIconUri: Uri? = null,
+        newFileUri: Uri? = null,
+        newParsedInfo: ParsedPackageInfo? = null,
+        onProgress: (stage: String) -> Unit = {}
     ): Result<Unit> {
         val docPath = "published_apps/${app.id}"
         return try {
@@ -335,20 +319,17 @@ class GliderRepository(
             val safeVersion = newVersionName.trim().ifBlank { app.versionName }.take(40)
             require(newCategory in AppConfig.UPLOAD_CATEGORIES) { "Please pick a valid category." }
             val safeDesc = newDescription.trim().ifBlank { app.description }.take(4000)
+            val safeNotes = newReleaseNotes.trim().take(2000)
 
             var uploadedIconUrl: String? = null
             if (newIconUri != null) {
-                val (iconMime, iconExt) = detectImageMimeAndExt(newIconUri)
-                val tempIcon = copyUriToTempFile(newIconUri, "edit_icon", iconExt)
-                try {
-                    uploadedIconUrl = FreeFileUploader.uploadImage(
-                        imageFile = tempIcon,
-                        mimeType = iconMime,
-                        fileName = "icon_${app.id}.$iconExt"
-                    ).getOrThrow()
-                } finally {
-                    tempIcon.delete()
-                }
+                val ctx = appContext ?: throw IllegalStateException("App context is unavailable.")
+                onProgress("Uploading new logo…")
+                uploadedIconUrl = FreeFileUploader.prepareAndUploadImage(
+                    context = ctx,
+                    uri = newIconUri,
+                    fileNamePrefix = "icon_${app.id}_${System.currentTimeMillis()}"
+                ).getOrThrow()
             }
 
             val updates = mutableMapOf<String, Any>(
@@ -358,9 +339,51 @@ class GliderRepository(
                 "description" to safeDesc,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (safeNotes.isNotEmpty()) {
+                updates["releaseNotes"] = safeNotes
+            }
             if (uploadedIconUrl != null) {
                 updates["iconUrl"] = uploadedIconUrl
             }
+
+            if (newFileUri != null && newParsedInfo != null) {
+                val ext = if (newParsedInfo.fileType.equals("zip", ignoreCase = true)) "zip" else "apk"
+                require(newParsedInfo.fileSizeBytes in 1..AppConfig.MAX_FILE_BYTES) {
+                    "File exceeds the 150 MB limit."
+                }
+                onProgress("Preparing updated ${ext.uppercase()}…")
+                val tempPackage = copyUriToTempFile(newFileUri, "update_pkg", ext)
+                val uploadResult = try {
+                    FreeFileUploader.uploadPackage(
+                        cacheDir = requireCacheDir(),
+                        packageFile = tempPackage,
+                        fileType = ext,
+                        originalFileName = newParsedInfo.fileName
+                    ) { transferred, total, stage ->
+                        val pct = if (total > 0L) ((transferred * 100L) / total).toInt().coerceIn(0, 100) else 0
+                        onProgress("$stage ($pct%)")
+                    }.getOrThrow()
+                } finally {
+                    tempPackage.delete()
+                }
+                val bumpedCode = (app.versionCode + 1L).coerceAtLeast(newParsedInfo.versionCode)
+                updates["packageName"] = newParsedInfo.packageName.take(150).ifBlank { app.packageName }
+                updates["versionCode"] = bumpedCode
+                updates["minSdk"] = newParsedInfo.minSdk.coerceIn(1L, 40L)
+                updates["storagePath"] = uploadResult.storageTag
+                updates["downloadUrl"] = uploadResult.downloadUrl
+                updates["sha256"] = newParsedInfo.sha256
+                updates["fileSizeBytes"] = newParsedInfo.fileSizeBytes
+                updates["fileType"] = ext
+                updates["fileName"] = newParsedInfo.fileName.take(180)
+                if (safeNotes.isEmpty()) {
+                    updates["releaseNotes"] = "Updated to v$safeVersion"
+                }
+            } else if (safeVersion != app.versionName) {
+                updates["versionCode"] = app.versionCode + 1L
+            }
+
+            onProgress("Saving update…")
             requireDb().collection("published_apps").document(app.id).update(updates).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -391,10 +414,7 @@ class GliderRepository(
         val firestore = db ?: return
         runCatching {
             firestore.collection("published_apps").document(app.id).update(
-                mapOf(
-                    "downloadCount" to FieldValue.increment(1L),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
+                mapOf("downloadCount" to FieldValue.increment(1L))
             ).await()
         }.onFailure { err ->
             handleFirestoreError(err, OperationType.UPDATE, "published_apps/${app.id}")
@@ -538,17 +558,12 @@ class GliderRepository(
 
             var uploadedPhotoUrl: String? = null
             if (newPhotoUri != null) {
-                val (photoMime, photoExt) = detectImageMimeAndExt(newPhotoUri)
-                val tempPhoto = copyUriToTempFile(newPhotoUri, "upload_avatar", photoExt)
-                try {
-                    uploadedPhotoUrl = FreeFileUploader.uploadImage(
-                        imageFile = tempPhoto,
-                        mimeType = photoMime,
-                        fileName = "avatar_${profileId}.$photoExt"
-                    ).getOrThrow()
-                } finally {
-                    tempPhoto.delete()
-                }
+                val ctx = appContext ?: throw IllegalStateException("App context is unavailable.")
+                uploadedPhotoUrl = FreeFileUploader.prepareAndUploadImage(
+                    context = ctx,
+                    uri = newPhotoUri,
+                    fileNamePrefix = "avatar_${profileId}_${System.currentTimeMillis()}"
+                ).getOrThrow()
             }
 
             val ref = requireDb().collection("users").document(profileId)

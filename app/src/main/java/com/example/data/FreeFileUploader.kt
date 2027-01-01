@@ -1,5 +1,9 @@
 package com.example.data
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -34,6 +38,60 @@ object FreeFileUploader {
         .readTimeout(120, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
+
+    suspend fun prepareAndUploadImage(
+        context: Context,
+        uri: Uri,
+        fileNamePrefix: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val outFile = File(context.cacheDir, "${fileNamePrefix}_${System.currentTimeMillis()}.jpg")
+        try {
+            val compressed = runCatching {
+                val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: return@runCatching false
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+                val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
+                var sample = 1
+                while (maxSide / sample > 1024) sample *= 2
+
+                val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+                val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+                    ?: return@runCatching false
+                val scaled = if (decoded.width > 512 || decoded.height > 512) {
+                    val ratio = 512f / maxOf(decoded.width, decoded.height).toFloat()
+                    val w = (decoded.width * ratio).toInt().coerceAtLeast(1)
+                    val h = (decoded.height * ratio).toInt().coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(decoded, w, h, true).also {
+                        if (it !== decoded) decoded.recycle()
+                    }
+                } else {
+                    decoded
+                }
+                FileOutputStream(outFile).use { fos ->
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 88, fos)
+                }
+                scaled.recycle()
+                outFile.exists() && outFile.length() > 0L
+            }.getOrDefault(false)
+
+            if (!compressed) {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(outFile).use { output -> input.copyTo(output) }
+                } ?: return@withContext Result.failure(IllegalStateException("Could not read selected image."))
+            }
+
+            uploadImage(
+                imageFile = outFile,
+                mimeType = "image/jpeg",
+                fileName = "${fileNamePrefix}.jpg"
+            )
+        } catch (e: Exception) {
+            Result.failure(e)
+        } finally {
+            outFile.delete()
+        }
+    }
 
     suspend fun uploadImage(
         imageFile: File,

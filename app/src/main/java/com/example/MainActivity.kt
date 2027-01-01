@@ -114,6 +114,8 @@ private fun GliderStoreApp(viewModel: GliderViewModel) {
     val myAppsState by viewModel.myApps.collectAsStateWithLifecycle()
     val uploadState by viewModel.uploadState.collectAsStateWithLifecycle()
     val backupStatus by viewModel.backupStatus.collectAsStateWithLifecycle()
+    val isUpdatingApp by viewModel.isUpdatingApp.collectAsStateWithLifecycle()
+    val updateStatusLabel by viewModel.updateStatusLabel.collectAsStateWithLifecycle()
 
     LaunchedEffect(viewModel) {
         viewModel.messages.collect { message ->
@@ -266,6 +268,8 @@ private fun GliderStoreApp(viewModel: GliderViewModel) {
                                         darkTheme = darkTheme,
                                         backupStatus = backupStatus,
                                         recoveryCode = viewModel.getRecoveryCode(),
+                                        isUpdatingApp = isUpdatingApp,
+                                        updateStatusLabel = updateStatusLabel,
                                         onSaveProfile = viewModel::saveProfile,
                                         onToggleLock = viewModel::setLockEnabled,
                                         onToggleDarkTheme = viewModel::toggleDarkTheme,

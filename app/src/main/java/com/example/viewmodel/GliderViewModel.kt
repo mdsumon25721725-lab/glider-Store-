@@ -18,6 +18,7 @@ import com.example.data.UiState
 import com.example.data.UploadProgressState
 import com.example.data.UserProfile
 import com.example.data.friendlyFirebaseError
+import com.example.data.isNewRelease
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -108,6 +109,12 @@ class GliderViewModel(
     private val _isSubmittingReview = MutableStateFlow(false)
     val isSubmittingReview: StateFlow<Boolean> = _isSubmittingReview.asStateFlow()
 
+    private val _isUpdatingApp = MutableStateFlow(false)
+    val isUpdatingApp: StateFlow<Boolean> = _isUpdatingApp.asStateFlow()
+
+    private val _updateStatusLabel = MutableStateFlow("")
+    val updateStatusLabel: StateFlow<String> = _updateStatusLabel.asStateFlow()
+
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 6)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
@@ -128,21 +135,39 @@ class GliderViewModel(
 
     val filteredApps: StateFlow<UiState<List<PublishedApp>>> = combine(
         rawPublishedApps,
+        _reviewSummaries,
         _selectedCategory,
         _searchQuery
-    ) { state, category, query ->
+    ) { state, summaries, category, query ->
         when (state) {
             is UiState.Success -> {
                 val q = query.trim().lowercase()
-                val filtered = state.data.filter { app ->
-                    val catMatch = category == "All" || app.category.equals(category, ignoreCase = true)
-                    val queryMatch = q.isBlank() ||
-                        app.appName.lowercase().contains(q) ||
-                        app.packageName.lowercase().contains(q) ||
-                        app.developerName.lowercase().contains(q) ||
-                        app.fileName.lowercase().contains(q)
-                    catMatch && queryMatch
-                }
+                val nowSeconds = System.currentTimeMillis() / 1000L
+                val filtered = state.data
+                    .filter { app ->
+                        val catMatch = when (category) {
+                            "All" -> true
+                            "New" -> app.isNewRelease(nowSeconds)
+                            else -> app.category.equals(category, ignoreCase = true)
+                        }
+                        val queryMatch = q.isBlank() ||
+                            app.appName.lowercase().contains(q) ||
+                            app.packageName.lowercase().contains(q) ||
+                            app.developerName.lowercase().contains(q) ||
+                            app.fileName.lowercase().contains(q)
+                        catMatch && queryMatch
+                    }
+                    .sortedWith(
+                        compareByDescending<PublishedApp> { app ->
+                            val summary = summaries[app.id]
+                            val ratingScore = (summary?.avgRating ?: 0f) * 10f
+                            val downloadScore = app.downloadCount * 2f
+                            val reviewCountBonus = (summary?.totalCount ?: 0).toFloat()
+                            ratingScore + downloadScore + reviewCountBonus
+                        }
+                            .thenByDescending { it.downloadCount }
+                            .thenByDescending { it.publishedAt?.seconds ?: 0L }
+                    )
                 UiState.Success(filtered)
             }
             else -> state
@@ -155,8 +180,16 @@ class GliderViewModel(
 
     private var userStreamsJob: Job? = null
     private var reviewsJob: Job? = null
+    private val appReviewJobs = mutableMapOf<String, Job>()
 
     init {
+        viewModelScope.launch {
+            rawPublishedApps.collect { state ->
+                if (state is UiState.Success) {
+                    syncCatalogReviewCollectors(state.data)
+                }
+            }
+        }
         val ctx = appContext
         if (ctx != null) {
             viewModelScope.launch {
@@ -175,6 +208,27 @@ class GliderViewModel(
             }
         } else {
             startUserStreams()
+        }
+    }
+
+    private fun syncCatalogReviewCollectors(apps: List<PublishedApp>) {
+        val activeIds = apps.map { it.id }.toSet()
+        val removedIds = appReviewJobs.keys.filter { it !in activeIds }
+        for (id in removedIds) {
+            appReviewJobs.remove(id)?.cancel()
+        }
+        for (app in apps) {
+            if (app.id.isNotBlank() && !appReviewJobs.containsKey(app.id)) {
+                appReviewJobs[app.id] = viewModelScope.launch {
+                    repository.observeAppReviews(app.id)
+                        .catch { /* Keep previous summary if transient error occurs */ }
+                        .collect { reviews ->
+                            _reviewSummaries.update { current ->
+                                current + (app.id to ReviewSummary.fromReviews(reviews))
+                            }
+                        }
+                }
+            }
         }
     }
 
@@ -294,6 +348,8 @@ class GliderViewModel(
         super.onCleared()
         userStreamsJob?.cancel()
         reviewsJob?.cancel()
+        appReviewJobs.values.forEach { it.cancel() }
+        appReviewJobs.clear()
     }
 
     // ---- Animated Launch Splash & Optional Biometric Lock ----
@@ -511,9 +567,19 @@ class GliderViewModel(
         newVersionName: String,
         newCategory: String,
         newDescription: String,
-        newIconUri: Uri?
+        newReleaseNotes: String = "",
+        newIconUri: Uri? = null,
+        newFileUri: Uri? = null,
+        newParsedInfo: ParsedPackageInfo? = null
     ) {
+        if (_isUpdatingApp.value) return
         viewModelScope.launch {
+            _isUpdatingApp.value = true
+            _updateStatusLabel.value = if (newFileUri != null) {
+                "Updating ${app.appName} package…"
+            } else {
+                "Updating ${app.appName}…"
+            }
             repository.updateApp(
                 profileId = profileId,
                 app = app,
@@ -521,10 +587,20 @@ class GliderViewModel(
                 newVersionName = newVersionName,
                 newCategory = newCategory,
                 newDescription = newDescription,
-                newIconUri = newIconUri
+                newReleaseNotes = newReleaseNotes,
+                newIconUri = newIconUri,
+                newFileUri = newFileUri,
+                newParsedInfo = newParsedInfo,
+                onProgress = { stage -> _updateStatusLabel.value = stage }
             )
-                .onSuccess { _messages.tryEmit("Updated ${newAppName.trim()}.") }
-                .onFailure { err -> _messages.tryEmit(friendlyFirebaseError(err)) }
+                .onSuccess {
+                    _messages.tryEmit("Updated ${newAppName.trim()}!")
+                }
+                .onFailure { err ->
+                    _messages.tryEmit(friendlyFirebaseError(err))
+                }
+            _isUpdatingApp.value = false
+            _updateStatusLabel.value = ""
         }
     }
 
