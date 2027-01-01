@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -27,12 +30,16 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material3.AlertDialog
@@ -45,6 +52,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -80,9 +88,14 @@ fun ProfileScreen(
     myAppsState: UiState<List<PublishedApp>>,
     lockEnabled: Boolean,
     darkTheme: Boolean,
+    backupStatus: String,
+    recoveryCode: String,
     onSaveProfile: (displayName: String, bio: String, newPhotoUri: Uri?) -> Unit,
     onToggleLock: (Boolean) -> Unit,
     onToggleDarkTheme: () -> Unit,
+    onSaveBackupNow: () -> Unit,
+    onRestoreBackupUri: (Uri) -> Unit,
+    onRestoreRecoveryCode: (String) -> Unit,
     onUpdateApp: (app: PublishedApp, name: String, version: String, category: String, description: String, iconUri: Uri?) -> Unit,
     onDeleteApp: (PublishedApp) -> Unit,
     onNotify: (String) -> Unit,
@@ -97,6 +110,16 @@ fun ProfileScreen(
     var pendingPhotoUri by remember { mutableStateOf<Uri?>(null) }
 
     var editingApp by remember { mutableStateOf<PublishedApp?>(null) }
+    var showRecoveryDialog by remember { mutableStateOf(false) }
+    var pastedRecoveryCode by remember { mutableStateOf("") }
+
+    val backupPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onRestoreBackupUri(uri)
+        }
+    }
 
     val avatarPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -391,6 +414,104 @@ fun ProfileScreen(
                 }
             }
 
+            item(key = "account_backup_card") {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    shape = MaterialTheme.shapes.large
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Folder,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Account Backup File",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = backupStatus,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Your account ID, profile, and uploaded app list are saved automatically in My Files so you can restore everything even after deleting and reinstalling the app.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onSaveBackupNow,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("save_backup_button")
+                            ) {
+                                Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Save Backup", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    backupPicker.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("restore_backup_button")
+                            ) {
+                                Icon(Icons.Outlined.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Restore File", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("Glider Recovery Code", recoveryCode))
+                                    onNotify("Recovery code copied.")
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Copy Code", maxLines = 1)
+                            }
+                            TextButton(
+                                onClick = {
+                                    pastedRecoveryCode = ""
+                                    showRecoveryDialog = true
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Enter Code", maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+
             item(key = "my_uploads_header") {
                 Text(
                     text = "My Uploads",
@@ -520,6 +641,39 @@ fun ProfileScreen(
             onSave = { name, version, category, description, newIconUri ->
                 onUpdateApp(target, name, version, category, description, newIconUri)
                 editingApp = null
+            }
+        )
+    }
+
+    if (showRecoveryDialog) {
+        AlertDialog(
+            onDismissRequest = { showRecoveryDialog = false },
+            title = { Text("Restore With Code") },
+            text = {
+                OutlinedTextField(
+                    value = pastedRecoveryCode,
+                    onValueChange = { pastedRecoveryCode = it },
+                    label = { Text("Paste GLIDER-... recovery code") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRestoreRecoveryCode(pastedRecoveryCode)
+                        showRecoveryDialog = false
+                    },
+                    enabled = pastedRecoveryCode.isNotBlank()
+                ) {
+                    Text("Restore")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRecoveryDialog = false }) {
+                    Text("Cancel")
+                }
             }
         )
     }

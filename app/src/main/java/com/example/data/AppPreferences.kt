@@ -10,6 +10,9 @@ class AppPreferences(context: Context) {
         Context.MODE_PRIVATE
     )
 
+    val hasSavedDeviceId: Boolean
+        get() = !prefs.getString(KEY_DEVICE_ID, null).isNullOrBlank()
+
     val deviceId: String
         get() {
             val existing = prefs.getString(KEY_DEVICE_ID, null)
@@ -18,6 +21,24 @@ class AppPreferences(context: Context) {
             prefs.edit().putString(KEY_DEVICE_ID, generated).apply()
             return generated
         }
+
+    fun applyRestoredAccount(
+        profileId: String,
+        displayName: String,
+        bio: String,
+        photoUrl: String?
+    ) {
+        prefs.edit()
+            .putString(KEY_DEVICE_ID, profileId.trim().take(128))
+            .putString(KEY_PROFILE_NAME, displayName.trim().take(80).ifBlank { "Creator" })
+            .putString(KEY_PROFILE_BIO, bio.trim().take(300))
+            .apply {
+                if (!photoUrl.isNullOrBlank()) {
+                    putString(KEY_PROFILE_PHOTO, photoUrl)
+                }
+            }
+            .apply()
+    }
 
     var profileName: String
         get() = prefs.getString(KEY_PROFILE_NAME, "Creator").orEmpty().ifBlank { "Creator" }

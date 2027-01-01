@@ -71,7 +71,8 @@ class MainActivity : FragmentActivity() {
                         }
                         GliderViewModel(
                             repository = GliderRepository.create(app),
-                            preferences = AppPreferences(app)
+                            preferences = AppPreferences(app),
+                            appContext = app.applicationContext
                         )
                     }
                 }
@@ -112,6 +113,7 @@ private fun GliderStoreApp(viewModel: GliderViewModel) {
     val profileSaving by viewModel.profileSaving.collectAsStateWithLifecycle()
     val myAppsState by viewModel.myApps.collectAsStateWithLifecycle()
     val uploadState by viewModel.uploadState.collectAsStateWithLifecycle()
+    val backupStatus by viewModel.backupStatus.collectAsStateWithLifecycle()
 
     LaunchedEffect(viewModel) {
         viewModel.messages.collect { message ->
@@ -262,9 +264,14 @@ private fun GliderStoreApp(viewModel: GliderViewModel) {
                                         myAppsState = myAppsState,
                                         lockEnabled = lockEnabled,
                                         darkTheme = darkTheme,
+                                        backupStatus = backupStatus,
+                                        recoveryCode = viewModel.getRecoveryCode(),
                                         onSaveProfile = viewModel::saveProfile,
                                         onToggleLock = viewModel::setLockEnabled,
                                         onToggleDarkTheme = viewModel::toggleDarkTheme,
+                                        onSaveBackupNow = viewModel::saveBackupNow,
+                                        onRestoreBackupUri = viewModel::restoreBackupFromUri,
+                                        onRestoreRecoveryCode = viewModel::restoreFromRecoveryCode,
                                         onUpdateApp = viewModel::updateApp,
                                         onDeleteApp = viewModel::deleteApp,
                                         onNotify = viewModel::emitMessage,

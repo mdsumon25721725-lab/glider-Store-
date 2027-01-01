@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.AccountBackupManager
 import com.example.data.ApkDownloader
 import com.example.data.AppPreferences
 import com.example.data.AppReview
@@ -49,10 +50,11 @@ sealed interface LaunchStage {
 
 class GliderViewModel(
     private val repository: GliderRepository,
-    private val preferences: AppPreferences
+    private val preferences: AppPreferences,
+    private val appContext: Context? = null
 ) : ViewModel() {
 
-    private val profileId: String = preferences.deviceId
+    private var profileId: String = preferences.deviceId
 
     private val _launchStage = MutableStateFlow<LaunchStage>(LaunchStage.Splash)
     val launchStage: StateFlow<LaunchStage> = _launchStage.asStateFlow()
@@ -87,6 +89,9 @@ class GliderViewModel(
 
     private val _myApps = MutableStateFlow<UiState<List<PublishedApp>>>(UiState.Loading)
     val myApps: StateFlow<UiState<List<PublishedApp>>> = _myApps.asStateFlow()
+
+    private val _backupStatus = MutableStateFlow("Preparing backup file…")
+    val backupStatus: StateFlow<String> = _backupStatus.asStateFlow()
 
     private val _uploadState = MutableStateFlow(UploadProgressState())
     val uploadState: StateFlow<UploadProgressState> = _uploadState.asStateFlow()
@@ -148,40 +153,146 @@ class GliderViewModel(
         initialValue = UiState.Loading
     )
 
+    private var userStreamsJob: Job? = null
     private var reviewsJob: Job? = null
 
     init {
-        viewModelScope.launch {
-            repository.observeUserProfile(
-                profileId = profileId,
-                fallbackName = preferences.profileName,
-                fallbackBio = preferences.profileBio,
-                fallbackPhotoUrl = preferences.profilePhotoUrl
-            )
-                .catch { /* Keep local cached profile visible */ }
-                .collect { profile ->
-                    _userProfile.value = profile
-                    preferences.profileName = profile.displayName
-                    preferences.profileBio = profile.bio
-                    if (!profile.photoUrl.isNullOrBlank()) {
-                        preferences.profilePhotoUrl = profile.photoUrl
+        val ctx = appContext
+        if (ctx != null) {
+            viewModelScope.launch {
+                val restored = AccountBackupManager.tryAutoRestore(ctx, preferences)
+                if (restored != null) {
+                    profileId = restored.profileId
+                    _userProfile.value = UserProfile(
+                        uid = restored.profileId,
+                        displayName = restored.displayName,
+                        bio = restored.bio,
+                        photoUrl = restored.photoUrl
+                    )
+                }
+                startUserStreams()
+                saveBackupSilently()
+            }
+        } else {
+            startUserStreams()
+        }
+    }
+
+    private fun startUserStreams() {
+        val currentId = profileId
+        userStreamsJob?.cancel()
+        userStreamsJob = viewModelScope.launch {
+            launch {
+                repository.observeUserProfile(
+                    profileId = currentId,
+                    fallbackName = preferences.profileName,
+                    fallbackBio = preferences.profileBio,
+                    fallbackPhotoUrl = preferences.profilePhotoUrl
+                )
+                    .catch { /* Keep local cached profile visible */ }
+                    .collect { profile ->
+                        _userProfile.value = profile
+                        preferences.profileName = profile.displayName
+                        preferences.profileBio = profile.bio
+                        if (!profile.photoUrl.isNullOrBlank()) {
+                            preferences.profilePhotoUrl = profile.photoUrl
+                        }
+                        saveBackupSilently()
                     }
-                }
+            }
+            launch {
+                repository.observeMyApps(currentId)
+                    .map<List<PublishedApp>, UiState<List<PublishedApp>>> { UiState.Success(it) }
+                    .catch { error ->
+                        val fsErr = GliderRepository.findFirestoreError(error)
+                        if (fsErr == null && error is CancellationException) throw error
+                        emit(UiState.Error(friendlyFirebaseError(error)))
+                    }
+                    .collect { state ->
+                        _myApps.value = state
+                        if (state is UiState.Success) {
+                            saveBackupSilently()
+                        }
+                    }
+            }
         }
+    }
+
+    private fun saveBackupSilently() {
+        val ctx = appContext ?: return
+        val profile = _userProfile.value
+        val apps = (_myApps.value as? UiState.Success)?.data.orEmpty()
         viewModelScope.launch {
-            repository.observeMyApps(profileId)
-                .map<List<PublishedApp>, UiState<List<PublishedApp>>> { UiState.Success(it) }
-                .catch { error ->
-                    val fsErr = GliderRepository.findFirestoreError(error)
-                    if (fsErr == null && error is CancellationException) throw error
-                    emit(UiState.Error(friendlyFirebaseError(error)))
+            AccountBackupManager.saveBackupToMyFiles(ctx, profile, apps)
+                .onSuccess { location ->
+                    _backupStatus.value = "Auto-saved in $location"
                 }
-                .collect { _myApps.value = it }
+                .onFailure {
+                    _backupStatus.value = "Saved internally (tap Save Backup to copy to My Files)"
+                }
         }
+    }
+
+    fun getRecoveryCode(): String = AccountBackupManager.encodeRecoveryCode(_userProfile.value)
+
+    fun saveBackupNow() {
+        val ctx = appContext ?: return
+        val profile = _userProfile.value
+        val apps = (_myApps.value as? UiState.Success)?.data.orEmpty()
+        viewModelScope.launch {
+            AccountBackupManager.saveBackupToMyFiles(ctx, profile, apps)
+                .onSuccess { location ->
+                    _backupStatus.value = "Auto-saved in $location"
+                    _messages.tryEmit("Backup saved to $location")
+                }
+                .onFailure { err ->
+                    _messages.tryEmit(err.localizedMessage ?: "Could not save backup file.")
+                }
+        }
+    }
+
+    fun restoreBackupFromUri(uri: Uri) {
+        val ctx = appContext ?: return
+        viewModelScope.launch {
+            AccountBackupManager.restoreFromUri(ctx, uri)
+                .onSuccess { payload ->
+                    applyRestoredPayload(payload.profileId, payload.displayName, payload.bio, payload.photoUrl)
+                    _messages.tryEmit("Account restored! Loading your apps…")
+                }
+                .onFailure { err ->
+                    _messages.tryEmit(err.localizedMessage ?: "Invalid backup file.")
+                }
+        }
+    }
+
+    fun restoreFromRecoveryCode(code: String) {
+        AccountBackupManager.decodeRecoveryCode(code)
+            .onSuccess { payload ->
+                applyRestoredPayload(payload.profileId, payload.displayName, payload.bio, payload.photoUrl)
+                _messages.tryEmit("Account restored! Loading your apps…")
+            }
+            .onFailure { err ->
+                _messages.tryEmit(err.localizedMessage ?: "Invalid recovery code.")
+            }
+    }
+
+    private fun applyRestoredPayload(id: String, name: String, bio: String, photoUrl: String?) {
+        profileId = id
+        preferences.applyRestoredAccount(id, name, bio, photoUrl)
+        _userProfile.value = UserProfile(
+            uid = id,
+            displayName = name,
+            bio = bio,
+            photoUrl = photoUrl
+        )
+        _myApps.value = UiState.Loading
+        startUserStreams()
+        saveBackupSilently()
     }
 
     override fun onCleared() {
         super.onCleared()
+        userStreamsJob?.cancel()
         reviewsJob?.cancel()
     }
 
