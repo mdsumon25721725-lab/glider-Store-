@@ -47,6 +47,10 @@ service cloud.firestore {
       return ts is timestamp && ts <= request.time;
     }
 
+    function isValidScreenshotUrls(urls) {
+      return urls is list && urls.size() <= 8;
+    }
+
     function isValidPublishedApp(data) {
       return data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 80 &&
              data.packageName is string && data.packageName.size() >= 1 && data.packageName.size() <= 150 &&
@@ -67,6 +71,7 @@ service cloud.firestore {
              (!('releaseNotes' in data) || (data.releaseNotes is string && data.releaseNotes.size() <= 2000)) &&
              (!('minSdk' in data) || (data.minSdk is int && data.minSdk >= 1 && data.minSdk <= 40)) &&
              (!('iconUrl' in data) || data.iconUrl == null || isValidHttpsUrl(data.iconUrl)) &&
+             (!('screenshotUrls' in data) || isValidScreenshotUrls(data.screenshotUrls)) &&
              isValidTimestamp(data.publishedAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -109,7 +114,7 @@ service cloud.firestore {
                          'description', 'releaseNotes', 'developerName', 'publisherUid',
                          'storagePath', 'downloadUrl', 'sha256', 'fileSizeBytes',
                          'fileType', 'fileName', 'downloadCount', 'status',
-                         'minSdk', 'iconUrl', 'publishedAt', 'updatedAt'
+                         'minSdk', 'iconUrl', 'screenshotUrls', 'publishedAt', 'updatedAt'
                        ]) &&
                        isValidPublishedApp(incoming());
 
@@ -121,7 +126,7 @@ service cloud.firestore {
                           incoming().publishedAt == existing().publishedAt &&
                           incoming().diff(existing()).affectedKeys().hasOnly([
                             'appName', 'packageName', 'category', 'description', 'releaseNotes',
-                            'versionName', 'versionCode', 'minSdk', 'iconUrl',
+                            'versionName', 'versionCode', 'minSdk', 'iconUrl', 'screenshotUrls',
                             'storagePath', 'downloadUrl', 'sha256', 'fileSizeBytes',
                             'fileType', 'fileName', 'updatedAt'
                           ]))

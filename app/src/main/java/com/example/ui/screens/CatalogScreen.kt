@@ -24,10 +24,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.InstallMobile
@@ -73,7 +77,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.R
 import com.example.data.AppConfig
 import com.example.data.AppReview
@@ -622,6 +629,9 @@ private fun AppDetailSheetContent(
     val summary = remember(reviewsState) {
         ReviewSummary.fromReviews((reviewsState as? UiState.Success)?.data.orEmpty())
     }
+    var viewerImages by remember { mutableStateOf<List<String>?>(null) }
+    var viewerStartIndex by remember { mutableStateOf(0) }
+    val context = LocalContext.current
 
     Column(
         modifier = Modifier
@@ -633,12 +643,24 @@ private fun AppDetailSheetContent(
     ) {
         // Play Store Header
         Row(verticalAlignment = Alignment.CenterVertically) {
-            GliderAppGlyph(
-                appName = app.appName,
-                packageName = app.packageName,
-                iconUrl = app.iconUrl,
-                size = 68.dp
-            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(enabled = !app.iconUrl.isNullOrBlank()) {
+                        app.iconUrl?.let { url ->
+                            viewerImages = listOf(url)
+                            viewerStartIndex = 0
+                        }
+                    }
+                    .testTag("app_detail_logo_clickable")
+            ) {
+                GliderAppGlyph(
+                    appName = app.appName,
+                    packageName = app.packageName,
+                    iconUrl = app.iconUrl,
+                    size = 68.dp
+                )
+            }
             Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -837,6 +859,48 @@ private fun AppDetailSheetContent(
             }
         }
 
+        if (app.screenshotUrls.isNotEmpty()) {
+            Spacer(Modifier.height(2.dp))
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                itemsIndexed(app.screenshotUrls, key = { idx, url -> "${idx}_$url" }) { idx, url ->
+                    val req = remember(url, context) {
+                        ImageRequest.Builder(context)
+                            .data(url)
+                            .addHeader("User-Agent", "GliderStoreAndroid/1.0")
+                            .crossfade(true)
+                            .build()
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(156.dp)
+                            .height(276.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                RoundedCornerShape(14.dp)
+                            )
+                            .clickable {
+                                viewerImages = app.screenshotUrls
+                                viewerStartIndex = idx
+                            }
+                            .testTag("app_screenshot_$idx")
+                    ) {
+                        AsyncImage(
+                            model = req,
+                            contentDescription = "App screenshot ${idx + 1}",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+            }
+        }
+
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         Text(
@@ -903,5 +967,109 @@ private fun AppDetailSheetContent(
             style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+    }
+
+    viewerImages?.let { images ->
+        FullscreenImageViewerDialog(
+            images = images,
+            initialPage = viewerStartIndex,
+            title = if (images.size == 1 && images.first() == app.iconUrl) app.appName else "${app.appName} Screenshots",
+            onDismiss = { viewerImages = null }
+        )
+    }
+}
+
+@Composable
+private fun FullscreenImageViewerDialog(
+    images: List<String>,
+    initialPage: Int,
+    title: String,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val safeStart = initialPage.coerceIn(0, (images.size - 1).coerceAtLeast(0))
+    val pagerState = rememberPagerState(initialPage = safeStart, pageCount = { images.size })
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+        ) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize()
+            ) { page ->
+                val url = images[page]
+                val req = remember(url, context) {
+                    ImageRequest.Builder(context)
+                        .data(url)
+                        .addHeader("User-Agent", "GliderStoreAndroid/1.0")
+                        .crossfade(true)
+                        .build()
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AsyncImage(
+                        model = req,
+                        contentDescription = "$title image ${page + 1}",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(vertical = 56.dp, horizontal = 8.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopStart)
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("fullscreen_viewer_back")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Close preview",
+                        tint = Color.White
+                    )
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (images.size > 1) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.18f))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "${pagerState.currentPage + 1}/${images.size}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+        }
     }
 }

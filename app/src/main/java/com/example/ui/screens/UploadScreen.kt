@@ -25,6 +25,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Image
@@ -38,6 +40,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -57,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -82,7 +86,8 @@ fun UploadScreen(
         versionName: String,
         category: String,
         developerName: String,
-        description: String
+        description: String,
+        screenshotUris: List<Uri>
     ) -> Unit,
     onPublishFromLink: (
         directUrl: String,
@@ -92,7 +97,8 @@ fun UploadScreen(
         versionName: String,
         category: String,
         developerName: String,
-        description: String
+        description: String,
+        screenshotUris: List<Uri>
     ) -> Unit,
     onClearUploadStatus: () -> Unit,
     onNotify: (String) -> Unit,
@@ -104,6 +110,7 @@ fun UploadScreen(
     var modeIndex by remember { mutableIntStateOf(0) } // 0 = Auto File Upload, 1 = Direct Link
     var selectedFileUri by remember { mutableStateOf<Uri?>(null) }
     var selectedIconUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedScreenshotUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var parsedInfo by remember { mutableStateOf<ParsedPackageInfo?>(null) }
     var inspecting by remember { mutableStateOf(false) }
 
@@ -126,6 +133,7 @@ fun UploadScreen(
         if (!uploadState.successAppId.isNullOrBlank()) {
             selectedFileUri = null
             selectedIconUri = null
+            selectedScreenshotUris = emptyList()
             parsedInfo = null
             directUrl = ""
             appName = ""
@@ -162,6 +170,14 @@ fun UploadScreen(
     ) { uri ->
         if (uri != null) {
             selectedIconUri = uri
+        }
+    }
+
+    val screenshotsPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(8)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            selectedScreenshotUris = (selectedScreenshotUris + uris).distinct().take(8)
         }
     }
 
@@ -414,6 +430,108 @@ fun UploadScreen(
                 }
             }
 
+            item(key = "screenshots_card") {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    shape = MaterialTheme.shapes.large
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "App Screenshots (Optional)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Add up to 8 preview photos like Google Play Store (${selectedScreenshotUris.size}/8)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    screenshotsPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                enabled = !uploadState.active && selectedScreenshotUris.size < 8,
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("pick_screenshots_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.AddPhotoAlternate,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Add Photos")
+                            }
+                        }
+
+                        if (selectedScreenshotUris.isNotEmpty()) {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                items(selectedScreenshotUris, key = { it.toString() }) { uri ->
+                                    Box(
+                                        modifier = Modifier
+                                            .width(96.dp)
+                                            .height(168.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .border(
+                                                1.dp,
+                                                MaterialTheme.colorScheme.outlineVariant,
+                                                RoundedCornerShape(12.dp)
+                                            )
+                                    ) {
+                                        AsyncImage(
+                                            model = uri,
+                                            contentDescription = "Selected screenshot",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        IconButton(
+                                            onClick = {
+                                                selectedScreenshotUris = selectedScreenshotUris.filterNot { it == uri }
+                                            },
+                                            modifier = Modifier.align(Alignment.TopEnd)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(24.dp)
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(Color.Black.copy(alpha = 0.65f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Close,
+                                                    contentDescription = "Remove screenshot",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             item(key = "details_form") {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -589,7 +707,8 @@ fun UploadScreen(
                                         versionName,
                                         category,
                                         developerName,
-                                        description
+                                        description,
+                                        selectedScreenshotUris
                                     )
                                 } else {
                                     val cleanUrl = directUrl.trim()
@@ -605,7 +724,8 @@ fun UploadScreen(
                                         versionName,
                                         category,
                                         developerName,
-                                        description
+                                        description,
+                                        selectedScreenshotUris
                                     )
                                 }
                             },

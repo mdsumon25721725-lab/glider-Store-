@@ -123,6 +123,7 @@ class GliderRepository(
         category: String,
         developerName: String,
         description: String,
+        screenshotUris: List<Uri> = emptyList(),
         onProgress: (transferred: Long, total: Long, stage: String) -> Unit
     ): Result<String> {
         val appId = "app_${UUID.randomUUID().toString().replace("-", "").take(20)}"
@@ -147,6 +148,23 @@ class GliderRepository(
                     uri = iconUri,
                     fileNamePrefix = "icon_${appId}"
                 ).getOrThrow()
+            }
+
+            val uploadedScreenshots = mutableListOf<String>()
+            val limitedScreenshots = screenshotUris.take(8)
+            if (limitedScreenshots.isNotEmpty()) {
+                val ctx = appContext ?: throw IllegalStateException("App context is unavailable.")
+                limitedScreenshots.forEachIndexed { idx, uri ->
+                    onProgress(0L, parsed.fileSizeBytes, "Uploading screenshot ${idx + 1}/${limitedScreenshots.size}…")
+                    val url = FreeFileUploader.prepareAndUploadImage(
+                        context = ctx,
+                        uri = uri,
+                        fileNamePrefix = "shot_${appId}_$idx",
+                        maxDimension = 1080,
+                        jpegQuality = 85
+                    ).getOrThrow()
+                    uploadedScreenshots.add(url)
+                }
             }
 
             val ext = if (parsed.fileType.equals("zip", ignoreCase = true)) "zip" else "apk"
@@ -190,6 +208,9 @@ class GliderRepository(
             if (iconUrl != null) {
                 payload["iconUrl"] = iconUrl
             }
+            if (uploadedScreenshots.isNotEmpty()) {
+                payload["screenshotUrls"] = uploadedScreenshots
+            }
 
             requireDb().collection("published_apps").document(appId).set(payload).await()
             Result.success(appId)
@@ -213,6 +234,7 @@ class GliderRepository(
         category: String,
         developerName: String,
         description: String,
+        screenshotUris: List<Uri> = emptyList(),
         onProgress: (transferred: Long, total: Long, stage: String) -> Unit
     ): Result<String> {
         val appId = "app_${UUID.randomUUID().toString().replace("-", "").take(20)}"
@@ -243,6 +265,23 @@ class GliderRepository(
                     uri = iconUri,
                     fileNamePrefix = "icon_${appId}"
                 ).getOrThrow()
+            }
+
+            val uploadedScreenshots = mutableListOf<String>()
+            val limitedScreenshots = screenshotUris.take(8)
+            if (limitedScreenshots.isNotEmpty()) {
+                val ctx = appContext ?: throw IllegalStateException("App context is unavailable.")
+                limitedScreenshots.forEachIndexed { idx, uri ->
+                    onProgress(20L, 100L, "Uploading screenshot ${idx + 1}/${limitedScreenshots.size}…")
+                    val url = FreeFileUploader.prepareAndUploadImage(
+                        context = ctx,
+                        uri = uri,
+                        fileNamePrefix = "shot_${appId}_$idx",
+                        maxDimension = 1080,
+                        jpegQuality = 85
+                    ).getOrThrow()
+                    uploadedScreenshots.add(url)
+                }
             }
 
             onProgress(50L, 100L, "Checking file link…")
@@ -281,6 +320,9 @@ class GliderRepository(
             if (iconUrl != null) {
                 payload["iconUrl"] = iconUrl
             }
+            if (uploadedScreenshots.isNotEmpty()) {
+                payload["screenshotUrls"] = uploadedScreenshots
+            }
 
             onProgress(90L, 100L, "Publishing live…")
             requireDb().collection("published_apps").document(appId).set(payload).await()
@@ -307,6 +349,8 @@ class GliderRepository(
         newIconUri: Uri? = null,
         newFileUri: Uri? = null,
         newParsedInfo: ParsedPackageInfo? = null,
+        keepScreenshotUrls: List<String>? = null,
+        newScreenshotUris: List<Uri> = emptyList(),
         onProgress: (stage: String) -> Unit = {}
     ): Result<Unit> {
         val docPath = "published_apps/${app.id}"
@@ -344,6 +388,26 @@ class GliderRepository(
             }
             if (uploadedIconUrl != null) {
                 updates["iconUrl"] = uploadedIconUrl
+            }
+            if (keepScreenshotUrls != null || newScreenshotUris.isNotEmpty()) {
+                val baseList = (keepScreenshotUrls ?: app.screenshotUrls).take(8).toMutableList()
+                val remainingSlots = (8 - baseList.size).coerceAtLeast(0)
+                val toUpload = newScreenshotUris.take(remainingSlots)
+                if (toUpload.isNotEmpty()) {
+                    val ctx = appContext ?: throw IllegalStateException("App context is unavailable.")
+                    toUpload.forEachIndexed { idx, uri ->
+                        onProgress("Uploading screenshot ${idx + 1}/${toUpload.size}…")
+                        val url = FreeFileUploader.prepareAndUploadImage(
+                            context = ctx,
+                            uri = uri,
+                            fileNamePrefix = "shot_${app.id}_${System.currentTimeMillis()}_$idx",
+                            maxDimension = 1080,
+                            jpegQuality = 85
+                        ).getOrThrow()
+                        baseList.add(url)
+                    }
+                }
+                updates["screenshotUrls"] = baseList
             }
 
             if (newFileUri != null && newParsedInfo != null) {

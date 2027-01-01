@@ -32,6 +32,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DarkMode
@@ -72,6 +74,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -118,7 +121,9 @@ fun ProfileScreen(
         releaseNotes: String,
         iconUri: Uri?,
         fileUri: Uri?,
-        parsedInfo: ParsedPackageInfo?
+        parsedInfo: ParsedPackageInfo?,
+        keepScreenshotUrls: List<String>?,
+        newScreenshotUris: List<Uri>
     ) -> Unit,
     onDeleteApp: (PublishedApp) -> Unit,
     onNotify: (String) -> Unit,
@@ -693,8 +698,8 @@ fun ProfileScreen(
             app = target,
             onDismiss = { editingApp = null },
             onNotify = onNotify,
-            onSave = { name, version, category, description, releaseNotes, newIconUri, newFileUri, newParsedInfo ->
-                onUpdateApp(target, name, version, category, description, releaseNotes, newIconUri, newFileUri, newParsedInfo)
+            onSave = { name, version, category, description, releaseNotes, newIconUri, newFileUri, newParsedInfo, keptUrls, newShots ->
+                onUpdateApp(target, name, version, category, description, releaseNotes, newIconUri, newFileUri, newParsedInfo, keptUrls, newShots)
                 editingApp = null
             }
         )
@@ -747,7 +752,9 @@ private fun EditAppDialog(
         releaseNotes: String,
         iconUri: Uri?,
         fileUri: Uri?,
-        parsedInfo: ParsedPackageInfo?
+        parsedInfo: ParsedPackageInfo?,
+        keepScreenshotUrls: List<String>?,
+        newScreenshotUris: List<Uri>
     ) -> Unit
 ) {
     val context = LocalContext.current
@@ -762,11 +769,22 @@ private fun EditAppDialog(
     var newFileUri by remember(app.id) { mutableStateOf<Uri?>(null) }
     var newParsedInfo by remember(app.id) { mutableStateOf<ParsedPackageInfo?>(null) }
     var inspectingFile by remember(app.id) { mutableStateOf(false) }
+    var keptScreenshotUrls by remember(app.id) { mutableStateOf(app.screenshotUrls) }
+    var newScreenshotUris by remember(app.id) { mutableStateOf<List<Uri>>(emptyList()) }
 
     val iconPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) newIconUri = uri
+    }
+
+    val screenshotsPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(8)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val maxNew = (8 - keptScreenshotUrls.size).coerceAtLeast(0)
+            newScreenshotUris = (newScreenshotUris + uris).distinct().take(maxNew)
+        }
     }
 
     val packagePicker = rememberLauncherForActivityResult(
@@ -933,6 +951,100 @@ private fun EditAppDialog(
                     maxLines = 3,
                     modifier = Modifier.fillMaxWidth()
                 )
+                val totalShots = keptScreenshotUrls.size + newScreenshotUris.size
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Screenshots ($totalShots/8)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    TextButton(
+                        onClick = {
+                            screenshotsPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        enabled = totalShots < 8
+                    ) {
+                        Icon(Icons.Outlined.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Add Photos")
+                    }
+                }
+                if (totalShots > 0) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        itemsIndexed(keptScreenshotUrls, key = { idx, u -> "kept_${idx}_$u" }) { _, url ->
+                            Box(
+                                modifier = Modifier
+                                    .width(64.dp)
+                                    .height(104.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                            ) {
+                                val req = remember(url, context) {
+                                    ImageRequest.Builder(context)
+                                        .data(url)
+                                        .addHeader("User-Agent", "GliderStoreAndroid/1.0")
+                                        .crossfade(true)
+                                        .build()
+                                }
+                                AsyncImage(
+                                    model = req,
+                                    contentDescription = "Existing screenshot",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                IconButton(
+                                    onClick = { keptScreenshotUrls = keptScreenshotUrls.filterNot { it == url } },
+                                    modifier = Modifier.align(Alignment.TopEnd)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.65f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Outlined.Close, contentDescription = "Remove", tint = Color.White, modifier = Modifier.size(12.dp))
+                                    }
+                                }
+                            }
+                        }
+                        itemsIndexed(newScreenshotUris, key = { idx, u -> "new_${idx}_$u" }) { _, uri ->
+                            Box(
+                                modifier = Modifier
+                                    .width(64.dp)
+                                    .height(104.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                            ) {
+                                AsyncImage(
+                                    model = uri,
+                                    contentDescription = "New screenshot",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                IconButton(
+                                    onClick = { newScreenshotUris = newScreenshotUris.filterNot { it == uri } },
+                                    modifier = Modifier.align(Alignment.TopEnd)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.65f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Outlined.Close, contentDescription = "Remove", tint = Color.White, modifier = Modifier.size(12.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = description,
                     onValueChange = { description = it },
@@ -946,11 +1058,23 @@ private fun EditAppDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    onSave(name, version, category, description, releaseNotes, newIconUri, newFileUri, newParsedInfo)
+                    val shotsChanged = keptScreenshotUrls != app.screenshotUrls || newScreenshotUris.isNotEmpty()
+                    onSave(
+                        name,
+                        version,
+                        category,
+                        description,
+                        releaseNotes,
+                        newIconUri,
+                        newFileUri,
+                        newParsedInfo,
+                        if (shotsChanged) keptScreenshotUrls else null,
+                        newScreenshotUris
+                    )
                 },
                 enabled = name.isNotBlank() && !inspectingFile
             ) {
-                Text(if (newFileUri != null) "Publish Update" else "Save")
+                Text(if (newFileUri != null || newScreenshotUris.isNotEmpty()) "Publish Update" else "Save")
             }
         },
         dismissButton = {

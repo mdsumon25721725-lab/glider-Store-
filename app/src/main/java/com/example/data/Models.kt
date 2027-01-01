@@ -22,6 +22,7 @@ data class PublishedApp(
     val fileName: String = "",
     val minSdk: Long = 24L,
     val iconUrl: String? = null,
+    val screenshotUrls: List<String> = emptyList(),
     val downloadCount: Long = 0L,
     val status: String = "published",
     val publishedAt: Timestamp? = null,

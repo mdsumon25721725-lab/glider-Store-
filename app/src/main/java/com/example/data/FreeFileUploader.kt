@@ -42,7 +42,9 @@ object FreeFileUploader {
     suspend fun prepareAndUploadImage(
         context: Context,
         uri: Uri,
-        fileNamePrefix: String
+        fileNamePrefix: String,
+        maxDimension: Int = 512,
+        jpegQuality: Int = 88
     ): Result<String> = withContext(Dispatchers.IO) {
         val outFile = File(context.cacheDir, "${fileNamePrefix}_${System.currentTimeMillis()}.jpg")
         try {
@@ -53,13 +55,13 @@ object FreeFileUploader {
                 BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
                 val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
                 var sample = 1
-                while (maxSide / sample > 1024) sample *= 2
+                while (maxSide / sample > maxDimension * 2) sample *= 2
 
                 val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
                 val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
                     ?: return@runCatching false
-                val scaled = if (decoded.width > 512 || decoded.height > 512) {
-                    val ratio = 512f / maxOf(decoded.width, decoded.height).toFloat()
+                val scaled = if (decoded.width > maxDimension || decoded.height > maxDimension) {
+                    val ratio = maxDimension.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
                     val w = (decoded.width * ratio).toInt().coerceAtLeast(1)
                     val h = (decoded.height * ratio).toInt().coerceAtLeast(1)
                     Bitmap.createScaledBitmap(decoded, w, h, true).also {
@@ -69,7 +71,7 @@ object FreeFileUploader {
                     decoded
                 }
                 FileOutputStream(outFile).use { fos ->
-                    scaled.compress(Bitmap.CompressFormat.JPEG, 88, fos)
+                    scaled.compress(Bitmap.CompressFormat.JPEG, jpegQuality, fos)
                 }
                 scaled.recycle()
                 outFile.exists() && outFile.length() > 0L

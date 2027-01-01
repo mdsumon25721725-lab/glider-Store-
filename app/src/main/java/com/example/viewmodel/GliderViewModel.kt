@@ -461,7 +461,8 @@ class GliderViewModel(
         versionName: String,
         category: String,
         developerName: String,
-        description: String
+        description: String,
+        screenshotUris: List<Uri> = emptyList()
     ) {
         viewModelScope.launch {
             _uploadState.value = UploadProgressState(
@@ -479,7 +480,8 @@ class GliderViewModel(
                 versionName = versionName,
                 category = category,
                 developerName = developerName,
-                description = description
+                description = description,
+                screenshotUris = screenshotUris
             ) { transferred, total, stage ->
                 val ratio = if (total > 0L) transferred.toFloat() / total.toFloat() else 0f
                 _uploadState.value = UploadProgressState(
@@ -515,7 +517,8 @@ class GliderViewModel(
         versionName: String,
         category: String,
         developerName: String,
-        description: String
+        description: String,
+        screenshotUris: List<Uri> = emptyList()
     ) {
         viewModelScope.launch {
             _uploadState.value = UploadProgressState(
@@ -533,7 +536,8 @@ class GliderViewModel(
                 versionName = versionName,
                 category = category,
                 developerName = developerName,
-                description = description
+                description = description,
+                screenshotUris = screenshotUris
             ) { transferred, total, stage ->
                 val ratio = if (total > 0L) transferred.toFloat() / total.toFloat() else 0f
                 _uploadState.value = UploadProgressState(
@@ -570,7 +574,9 @@ class GliderViewModel(
         newReleaseNotes: String = "",
         newIconUri: Uri? = null,
         newFileUri: Uri? = null,
-        newParsedInfo: ParsedPackageInfo? = null
+        newParsedInfo: ParsedPackageInfo? = null,
+        keepScreenshotUrls: List<String>? = null,
+        newScreenshotUris: List<Uri> = emptyList()
     ) {
         if (_isUpdatingApp.value) return
         viewModelScope.launch {
@@ -591,6 +597,8 @@ class GliderViewModel(
                 newIconUri = newIconUri,
                 newFileUri = newFileUri,
                 newParsedInfo = newParsedInfo,
+                keepScreenshotUrls = keepScreenshotUrls,
+                newScreenshotUris = newScreenshotUris,
                 onProgress = { stage -> _updateStatusLabel.value = stage }
             )
                 .onSuccess {
