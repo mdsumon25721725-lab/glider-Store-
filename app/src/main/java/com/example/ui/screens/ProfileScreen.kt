@@ -21,20 +21,26 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,6 +48,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,10 +60,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import coil.compose.AsyncImage
+import com.example.data.AppConfig
 import com.example.data.PublishedApp
 import com.example.data.UiState
 import com.example.data.UserProfile
@@ -74,6 +83,7 @@ fun ProfileScreen(
     onSaveProfile: (displayName: String, bio: String, newPhotoUri: Uri?) -> Unit,
     onToggleLock: (Boolean) -> Unit,
     onToggleDarkTheme: () -> Unit,
+    onUpdateApp: (app: PublishedApp, name: String, version: String, category: String, description: String, iconUri: Uri?) -> Unit,
     onDeleteApp: (PublishedApp) -> Unit,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -85,6 +95,8 @@ fun ProfileScreen(
     var draftName by remember(userProfile.displayName) { mutableStateOf(userProfile.displayName) }
     var draftBio by remember(userProfile.bio) { mutableStateOf(userProfile.bio) }
     var pendingPhotoUri by remember { mutableStateOf<Uri?>(null) }
+
+    var editingApp by remember { mutableStateOf<PublishedApp?>(null) }
 
     val avatarPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -405,7 +417,7 @@ fun ProfileScreen(
                             }
                         }
                     } else {
-                        items(myAppsState.data, key = { it.id }) { app ->
+                        itemsIndexed(myAppsState.data, key = { _, app -> app.id }) { index, app ->
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -416,30 +428,54 @@ fun ProfileScreen(
                                         .fillMaxWidth()
                                         .padding(14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(MaterialTheme.colorScheme.primaryContainer),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "#${index + 1}",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             Text(
                                                 text = app.appName,
                                                 style = MaterialTheme.typography.titleMedium,
                                                 color = MaterialTheme.colorScheme.onSurface,
                                                 maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
                                             )
                                             StatusPill(
                                                 label = app.fileType.uppercase(),
-                                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer
                                             )
                                         }
                                         Text(
-                                            text = "v${app.versionName} • ${Formatters.fileSize(app.fileSizeBytes)} • ${app.downloadCount} downloads",
+                                            text = "v${app.versionName} • ${app.category} • ${app.downloadCount} dl",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { editingApp = app },
+                                        modifier = Modifier.testTag("edit_app_${app.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Edit,
+                                            contentDescription = "Edit ${app.appName}",
+                                            tint = MaterialTheme.colorScheme.primary
                                         )
                                     }
                                     IconButton(
@@ -476,4 +512,125 @@ fun ProfileScreen(
             item { Spacer(Modifier.height(16.dp)) }
         }
     }
+
+    editingApp?.let { target ->
+        EditAppDialog(
+            app = target,
+            onDismiss = { editingApp = null },
+            onSave = { name, version, category, description, newIconUri ->
+                onUpdateApp(target, name, version, category, description, newIconUri)
+                editingApp = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun EditAppDialog(
+    app: PublishedApp,
+    onDismiss: () -> Unit,
+    onSave: (name: String, version: String, category: String, description: String, iconUri: Uri?) -> Unit
+) {
+    var name by remember(app.id) { mutableStateOf(app.appName) }
+    var version by remember(app.id) { mutableStateOf(app.versionName) }
+    var category by remember(app.id) { mutableStateOf(app.category) }
+    var description by remember(app.id) { mutableStateOf(app.description) }
+    var newIconUri by remember(app.id) { mutableStateOf<Uri?>(null) }
+
+    val iconPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) newIconUri = uri
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit App") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .clickable {
+                                iconPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val model: Any? = newIconUri ?: app.iconUrl
+                        if (model != null) {
+                            AsyncImage(
+                                model = model,
+                                contentDescription = "App logo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.Image,
+                                contentDescription = "Pick new logo",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Tap logo to update icon",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("App Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = version,
+                    onValueChange = { version = it },
+                    label = { Text("Version") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(AppConfig.UPLOAD_CATEGORIES, key = { it }) { cat ->
+                        FilterChip(
+                            selected = category == cat,
+                            onClick = { category = cat },
+                            label = { Text(cat) }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Description") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(name, version, category, description, newIconUri) },
+                enabled = name.isNotBlank()
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }

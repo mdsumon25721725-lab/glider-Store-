@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -231,8 +232,9 @@ fun CatalogScreen(
                                 )
                             }
                         }
-                        items(apps, key = { it.id }) { app ->
+                        itemsIndexed(apps, key = { _, app -> app.id }) { index, app ->
                             PublishedAppCard(
+                                serialNumber = index + 1,
                                 app = app,
                                 downloadState = downloadStates[app.id],
                                 ratingSummary = reviewSummaries[app.id],
@@ -368,6 +370,7 @@ private fun StoreHeroBanner() {
 
 @Composable
 private fun PublishedAppCard(
+    serialNumber: Int,
     app: PublishedApp,
     downloadState: DownloadProgressState?,
     ratingSummary: ReviewSummary?,
@@ -402,13 +405,24 @@ private fun PublishedAppCard(
                 )
                 Spacer(Modifier.width(14.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = app.appName,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "#$serialNumber",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = app.appName,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                    }
                     Text(
                         text = "${app.developerName} · ${app.category}",
                         style = MaterialTheme.typography.bodySmall,

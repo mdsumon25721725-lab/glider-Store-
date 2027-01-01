@@ -10,21 +10,24 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
-import com.google.firebase.storage.FirebaseStorage
-import com.google.firebase.storage.StorageMetadata
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.UUID
 
 class GliderRepository(
     private val db: FirebaseFirestore?,
-    private val storage: FirebaseStorage? = null,
-    val firebaseInitError: String? = null
+    val firebaseInitError: String? = null,
+    private val appContext: Context? = null
 ) {
     val isFirebaseReady: Boolean
         get() = db != null
@@ -36,8 +39,39 @@ class GliderRepository(
     private fun requireDb(): FirebaseFirestore =
         db ?: throw IllegalStateException(firebaseUnavailableMessage())
 
-    private fun requireStorage(): FirebaseStorage =
-        storage ?: throw IllegalStateException(firebaseUnavailableMessage())
+    private fun requireCacheDir(): File =
+        appContext?.cacheDir ?: throw IllegalStateException("App cache is unavailable.")
+
+    private suspend fun copyUriToTempFile(uri: Uri, prefix: String, ext: String): File {
+        val ctx = appContext ?: throw IllegalStateException("App context is unavailable.")
+        return withContext(Dispatchers.IO) {
+            val outFile = File(ctx.cacheDir, "${prefix}_${System.currentTimeMillis()}.$ext")
+            ctx.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(outFile).use { output ->
+                    input.copyTo(output, bufferSize = 32 * 1024)
+                }
+            } ?: throw IllegalStateException("Unable to read the selected file.")
+            if (!outFile.exists() || outFile.length() <= 0L) {
+                throw IllegalStateException("Selected file is empty.")
+            }
+            outFile
+        }
+    }
+
+    private fun detectImageMimeAndExt(uri: Uri): Pair<String, String> {
+        val mime = appContext?.contentResolver?.getType(uri).orEmpty().lowercase()
+        return when {
+            mime == "image/jpeg" || mime == "image/jpg" -> "image/jpeg" to "jpg"
+            mime == "image/webp" -> "image/webp" to "webp"
+            else -> "image/png" to "png"
+        }
+    }
+
+    private fun sha256Of(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        return digest.digest(input.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
 
     // ---- Real-Time Public Catalog (No Login Required) ----
 
@@ -50,7 +84,7 @@ class GliderRepository(
                     snapshot.toObjects(
                         PublishedApp::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.publishedAt?.seconds ?: 0L }
+                    ).sortedBy { it.publishedAt?.seconds ?: Long.MAX_VALUE }
                 }
                 .catch { error ->
                     val fsErr = findFirestoreError(error)
@@ -75,7 +109,7 @@ class GliderRepository(
                     snapshot.toObjects(
                         PublishedApp::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.publishedAt?.seconds ?: 0L }
+                    ).sortedBy { it.publishedAt?.seconds ?: Long.MAX_VALUE }
                 }
                 .catch { error ->
                     val fsErr = findFirestoreError(error)
@@ -86,7 +120,7 @@ class GliderRepository(
         )
     }
 
-    // ---- Direct Real-Time Upload (APK or ZIP, Open to Everyone) ----
+    // ---- Direct Free Real-Time Upload (No Credit Card, No Manual Link Needed) ----
 
     suspend fun publishPackage(
         profileId: String,
@@ -113,46 +147,39 @@ class GliderRepository(
             require(category in AppConfig.UPLOAD_CATEGORIES) { "Please pick a valid category." }
             require(parsed.fileSizeBytes in 1..AppConfig.MAX_FILE_BYTES) { "File exceeds the 150 MB limit." }
 
-            val storageClient = requireStorage()
             var iconUrl: String? = null
             if (iconUri != null) {
                 onProgress(0L, parsed.fileSizeBytes, "Uploading app logo…")
-                val iconRef = storageClient.reference.child("apps/$safeProfileId/$appId/icon.png")
-                val iconMeta = StorageMetadata.Builder()
-                    .setContentType("image/png")
-                    .build()
-                iconRef.putFile(iconUri, iconMeta).await()
-                iconUrl = iconRef.downloadUrl.await().toString()
+                val (iconMime, iconExt) = detectImageMimeAndExt(iconUri)
+                val tempIcon = copyUriToTempFile(iconUri, "upload_icon", iconExt)
+                try {
+                    val uploadedIcon = FreeFileUploader.uploadImage(
+                        imageFile = tempIcon,
+                        mimeType = iconMime,
+                        fileName = "icon_${appId}.$iconExt"
+                    ).getOrThrow()
+                    iconUrl = uploadedIcon
+                } finally {
+                    tempIcon.delete()
+                }
             }
 
             val ext = if (parsed.fileType.equals("zip", ignoreCase = true)) "zip" else "apk"
-            val storagePath = "apps/$safeProfileId/$appId/package.$ext"
-            val packageRef = storageClient.reference.child(storagePath)
-            val contentType = if (ext == "zip") {
-                "application/zip"
-            } else {
-                "application/vnd.android.package-archive"
+            onProgress(0L, parsed.fileSizeBytes, "Preparing ${ext.uppercase()} file…")
+            val tempPackage = copyUriToTempFile(fileUri, "upload_pkg", ext)
+            val uploadResult = try {
+                FreeFileUploader.uploadPackage(
+                    cacheDir = requireCacheDir(),
+                    packageFile = tempPackage,
+                    fileType = ext,
+                    originalFileName = parsed.fileName,
+                    onProgress = onProgress
+                ).getOrThrow()
+            } finally {
+                tempPackage.delete()
             }
-            val meta = StorageMetadata.Builder()
-                .setContentType(contentType)
-                .setCustomMetadata("fileName", parsed.fileName)
-                .setCustomMetadata("sha256", parsed.sha256)
-                .build()
-
-            onProgress(0L, parsed.fileSizeBytes, "Uploading ${ext.uppercase()} file…")
-            val task = packageRef.putFile(fileUri, meta)
-            task.addOnProgressListener { snap ->
-                onProgress(
-                    snap.bytesTransferred,
-                    snap.totalByteCount.coerceAtLeast(parsed.fileSizeBytes),
-                    "Uploading ${ext.uppercase()} file…"
-                )
-            }
-            task.await()
 
             onProgress(parsed.fileSizeBytes, parsed.fileSizeBytes, "Publishing live…")
-            val downloadUrl = packageRef.downloadUrl.await().toString()
-
             val payload = mutableMapOf<String, Any>(
                 "appName" to trimmedName,
                 "packageName" to parsed.packageName.take(150).ifBlank { "bundle.app" },
@@ -160,11 +187,11 @@ class GliderRepository(
                 "versionCode" to parsed.versionCode.coerceAtLeast(1L),
                 "category" to category,
                 "description" to trimmedDesc.take(4000),
-                "releaseNotes" to "Published directly to the store.",
+                "releaseNotes" to "Published live via free cloud hosting.",
                 "developerName" to trimmedDev.take(80),
                 "publisherUid" to safeProfileId,
-                "storagePath" to storagePath,
-                "downloadUrl" to downloadUrl,
+                "storagePath" to uploadResult.storageTag,
+                "downloadUrl" to uploadResult.downloadUrl,
                 "sha256" to parsed.sha256,
                 "fileSizeBytes" to parsed.fileSizeBytes,
                 "fileType" to ext,
@@ -189,21 +216,166 @@ class GliderRepository(
         }
     }
 
+    // ---- Optional Direct HTTPS Link Publishing (GitHub Releases / Catbox / Any Direct URL) ----
+
+    suspend fun publishFromLink(
+        profileId: String,
+        directUrl: String,
+        fileType: String,
+        iconUri: Uri?,
+        appName: String,
+        versionName: String,
+        category: String,
+        developerName: String,
+        description: String,
+        onProgress: (transferred: Long, total: Long, stage: String) -> Unit
+    ): Result<String> {
+        val appId = "app_${UUID.randomUUID().toString().replace("-", "").take(20)}"
+        val docPath = "published_apps/$appId"
+        return try {
+            val safeUrl = directUrl.trim()
+            require(safeUrl.startsWith("https://") && safeUrl.length in 10..2048) {
+                "Enter a valid HTTPS direct download link."
+            }
+            val safeProfileId = profileId.trim()
+            require(safeProfileId.isNotEmpty()) { "Device profile ID is missing." }
+            val trimmedName = appName.trim()
+            require(trimmedName.length in 1..80) { "App name must be 1–80 characters." }
+            require(category in AppConfig.UPLOAD_CATEGORIES) { "Please pick a valid category." }
+            val trimmedVersion = versionName.trim().ifBlank { "1.0" }.take(40)
+            val trimmedDev = developerName.trim().ifBlank { "Creator" }.take(80)
+            val ext = if (fileType.equals("zip", ignoreCase = true) ||
+                safeUrl.substringBefore('?').lowercase().endsWith(".zip")
+            ) "zip" else "apk"
+            val trimmedDesc = description.trim().ifBlank { "Direct ${ext.uppercase()} release" }
+
+            var iconUrl: String? = null
+            if (iconUri != null) {
+                onProgress(0L, 100L, "Uploading app logo…")
+                val (iconMime, iconExt) = detectImageMimeAndExt(iconUri)
+                val tempIcon = copyUriToTempFile(iconUri, "upload_icon", iconExt)
+                try {
+                    iconUrl = FreeFileUploader.uploadImage(
+                        imageFile = tempIcon,
+                        mimeType = iconMime,
+                        fileName = "icon_${appId}.$iconExt"
+                    ).getOrThrow()
+                } finally {
+                    tempIcon.delete()
+                }
+            }
+
+            onProgress(50L, 100L, "Checking file link…")
+            val remoteSize = FreeFileUploader.probeRemoteFileSize(safeUrl)
+                .coerceIn(1L, AppConfig.MAX_FILE_BYTES)
+            val fileName = safeUrl.substringAfterLast('/').substringBefore('?')
+                .ifBlank { "${trimmedName.lowercase().replace(" ", "_")}.$ext" }
+                .take(180)
+            val slug = trimmedName.lowercase()
+                .replace(Regex("[^a-z0-9]+"), ".")
+                .trim('.')
+                .ifBlank { "app" }
+
+            val payload = mutableMapOf<String, Any>(
+                "appName" to trimmedName,
+                "packageName" to "link.$slug".take(150),
+                "versionName" to trimmedVersion,
+                "versionCode" to 1L,
+                "category" to category,
+                "description" to trimmedDesc.take(4000),
+                "releaseNotes" to "Published via direct HTTPS link.",
+                "developerName" to trimmedDev,
+                "publisherUid" to safeProfileId,
+                "storagePath" to "external:link",
+                "downloadUrl" to safeUrl,
+                "sha256" to sha256Of("$safeUrl|$trimmedName|$trimmedVersion"),
+                "fileSizeBytes" to remoteSize,
+                "fileType" to ext,
+                "fileName" to fileName,
+                "minSdk" to 24L,
+                "downloadCount" to 0L,
+                "status" to "published",
+                "publishedAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (iconUrl != null) {
+                payload["iconUrl"] = iconUrl
+            }
+
+            onProgress(90L, 100L, "Publishing live…")
+            requireDb().collection("published_apps").document(appId).set(payload).await()
+            onProgress(100L, 100L, "Published live!")
+            Result.success(appId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // ---- Edit / Update Existing App ----
+
+    suspend fun updateApp(
+        profileId: String,
+        app: PublishedApp,
+        newAppName: String,
+        newVersionName: String,
+        newCategory: String,
+        newDescription: String,
+        newIconUri: Uri?
+    ): Result<Unit> {
+        val docPath = "published_apps/${app.id}"
+        return try {
+            if (app.publisherUid != profileId) {
+                return Result.failure(IllegalStateException("You can only edit apps uploaded from this device."))
+            }
+            val safeName = newAppName.trim().take(80)
+            require(safeName.isNotEmpty()) { "App name cannot be empty." }
+            val safeVersion = newVersionName.trim().ifBlank { app.versionName }.take(40)
+            require(newCategory in AppConfig.UPLOAD_CATEGORIES) { "Please pick a valid category." }
+            val safeDesc = newDescription.trim().ifBlank { app.description }.take(4000)
+
+            var uploadedIconUrl: String? = null
+            if (newIconUri != null) {
+                val (iconMime, iconExt) = detectImageMimeAndExt(newIconUri)
+                val tempIcon = copyUriToTempFile(newIconUri, "edit_icon", iconExt)
+                try {
+                    uploadedIconUrl = FreeFileUploader.uploadImage(
+                        imageFile = tempIcon,
+                        mimeType = iconMime,
+                        fileName = "icon_${app.id}.$iconExt"
+                    ).getOrThrow()
+                } finally {
+                    tempIcon.delete()
+                }
+            }
+
+            val updates = mutableMapOf<String, Any>(
+                "appName" to safeName,
+                "versionName" to safeVersion,
+                "category" to newCategory,
+                "description" to safeDesc,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (uploadedIconUrl != null) {
+                updates["iconUrl"] = uploadedIconUrl
+            }
+            requireDb().collection("published_apps").document(app.id).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteApp(profileId: String, app: PublishedApp): Result<Unit> {
         val docPath = "published_apps/${app.id}"
         return try {
             if (app.publisherUid != profileId) {
                 return Result.failure(IllegalStateException("You can only delete apps uploaded from this device."))
-            }
-            if (app.storagePath.isNotBlank()) {
-                runCatching {
-                    requireStorage().reference.child(app.storagePath).delete().await()
-                }
-            }
-            if (!app.iconUrl.isNullOrBlank()) {
-                runCatching {
-                    requireStorage().reference.child("apps/$profileId/${app.id}/icon.png").delete().await()
-                }
             }
             requireDb().collection("published_apps").document(app.id).delete().await()
             Result.success(Unit)
@@ -310,7 +482,7 @@ class GliderRepository(
         }
     }
 
-    // ---- Real-Time Public Editable Profile & Avatar Photo (Zero Login, Zero PII) ----
+    // ---- Real-Time Public Editable Profile & Avatar Photo (100% Free, Zero Login) ----
 
     fun observeUserProfile(
         profileId: String,
@@ -366,12 +538,17 @@ class GliderRepository(
 
             var uploadedPhotoUrl: String? = null
             if (newPhotoUri != null) {
-                val avatarRef = requireStorage().reference.child("avatars/$profileId/profile.jpg")
-                val meta = StorageMetadata.Builder()
-                    .setContentType("image/jpeg")
-                    .build()
-                avatarRef.putFile(newPhotoUri, meta).await()
-                uploadedPhotoUrl = avatarRef.downloadUrl.await().toString()
+                val (photoMime, photoExt) = detectImageMimeAndExt(newPhotoUri)
+                val tempPhoto = copyUriToTempFile(newPhotoUri, "upload_avatar", photoExt)
+                try {
+                    uploadedPhotoUrl = FreeFileUploader.uploadImage(
+                        imageFile = tempPhoto,
+                        mimeType = photoMime,
+                        fileName = "avatar_${profileId}.$photoExt"
+                    ).getOrThrow()
+                } finally {
+                    tempPhoto.delete()
+                }
             }
 
             val ref = requireDb().collection("users").document(profileId)
@@ -426,7 +603,7 @@ class GliderRepository(
                 if (app == null) {
                     val msg = "Firebase is not configured in this APK build (google-services.json missing). Add app/google-services.json in GitHub and rebuild."
                     Log.e("GliderStore", msg)
-                    return GliderRepository(db = null, storage = null, firebaseInitError = msg)
+                    return GliderRepository(db = null, firebaseInitError = msg, appContext = appContext)
                 }
                 val dbId = runCatching {
                     appContext.getString(R.string.firestore_database_id).trim()
@@ -436,12 +613,11 @@ class GliderRepository(
                 } else {
                     FirebaseFirestore.getInstance(app)
                 }
-                val storage = FirebaseStorage.getInstance(app)
-                GliderRepository(db = db, storage = storage, firebaseInitError = null)
+                GliderRepository(db = db, firebaseInitError = null, appContext = appContext)
             } catch (e: Exception) {
                 val msg = "Firebase initialization failed: ${e.localizedMessage ?: "missing google-services.json"}"
                 Log.e("GliderStore", msg, e)
-                GliderRepository(db = null, storage = null, firebaseInitError = msg)
+                GliderRepository(db = null, firebaseInitError = msg, appContext = appContext)
             }
         }
 

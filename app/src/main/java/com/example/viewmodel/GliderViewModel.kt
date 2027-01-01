@@ -340,6 +340,83 @@ class GliderViewModel(
         }
     }
 
+    fun publishFromLink(
+        directUrl: String,
+        fileType: String,
+        iconUri: Uri?,
+        appName: String,
+        versionName: String,
+        category: String,
+        developerName: String,
+        description: String
+    ) {
+        viewModelScope.launch {
+            _uploadState.value = UploadProgressState(
+                active = true,
+                progress = 0.1f,
+                totalBytes = 100L,
+                stageLabel = "Checking download link…"
+            )
+            val result = repository.publishFromLink(
+                profileId = profileId,
+                directUrl = directUrl,
+                fileType = fileType,
+                iconUri = iconUri,
+                appName = appName,
+                versionName = versionName,
+                category = category,
+                developerName = developerName,
+                description = description
+            ) { transferred, total, stage ->
+                val ratio = if (total > 0L) transferred.toFloat() / total.toFloat() else 0f
+                _uploadState.value = UploadProgressState(
+                    active = true,
+                    progress = ratio.coerceIn(0f, 1f),
+                    bytesTransferred = transferred,
+                    totalBytes = total,
+                    stageLabel = stage
+                )
+            }
+            result.onSuccess { appId ->
+                _uploadState.value = UploadProgressState(
+                    active = false,
+                    progress = 1f,
+                    successAppId = appId
+                )
+                _messages.tryEmit("Published & live in the Store!")
+                _activeTab.value = StoreTab.CATALOG
+            }.onFailure { err ->
+                _uploadState.value = UploadProgressState(
+                    active = false,
+                    error = friendlyFirebaseError(err)
+                )
+            }
+        }
+    }
+
+    fun updateApp(
+        app: PublishedApp,
+        newAppName: String,
+        newVersionName: String,
+        newCategory: String,
+        newDescription: String,
+        newIconUri: Uri?
+    ) {
+        viewModelScope.launch {
+            repository.updateApp(
+                profileId = profileId,
+                app = app,
+                newAppName = newAppName,
+                newVersionName = newVersionName,
+                newCategory = newCategory,
+                newDescription = newDescription,
+                newIconUri = newIconUri
+            )
+                .onSuccess { _messages.tryEmit("Updated ${newAppName.trim()}.") }
+                .onFailure { err -> _messages.tryEmit(friendlyFirebaseError(err)) }
+        }
+    }
+
     fun clearUploadStatus() {
         _uploadState.value = UploadProgressState()
     }
@@ -376,7 +453,8 @@ class GliderViewModel(
                 appId = app.id,
                 url = app.downloadUrl,
                 fileType = app.fileType,
-                expectedBytes = app.fileSizeBytes
+                expectedBytes = app.fileSizeBytes,
+                storagePath = app.storagePath
             ) { read, total ->
                 val ratio = if (total > 0L) read.toFloat() / total.toFloat() else 0f
                 _downloadStates.update {

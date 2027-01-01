@@ -248,6 +248,7 @@ private fun GliderStoreApp(viewModel: GliderViewModel) {
                                         uploadState = uploadState,
                                         defaultDeveloperName = userProfile.displayName,
                                         onPublishPackage = viewModel::publishPackage,
+                                        onPublishFromLink = viewModel::publishFromLink,
                                         onClearUploadStatus = viewModel::clearUploadStatus,
                                         onNotify = viewModel::emitMessage,
                                         modifier = Modifier.weight(1f)
@@ -264,6 +265,7 @@ private fun GliderStoreApp(viewModel: GliderViewModel) {
                                         onSaveProfile = viewModel::saveProfile,
                                         onToggleLock = viewModel::setLockEnabled,
                                         onToggleDarkTheme = viewModel::toggleDarkTheme,
+                                        onUpdateApp = viewModel::updateApp,
                                         onDeleteApp = viewModel::deleteApp,
                                         onNotify = viewModel::emitMessage,
                                         modifier = Modifier.weight(1f)

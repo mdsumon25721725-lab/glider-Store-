@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -41,9 +42,14 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -78,6 +84,16 @@ fun UploadScreen(
         developerName: String,
         description: String
     ) -> Unit,
+    onPublishFromLink: (
+        directUrl: String,
+        fileType: String,
+        iconUri: Uri?,
+        appName: String,
+        versionName: String,
+        category: String,
+        developerName: String,
+        description: String
+    ) -> Unit,
     onClearUploadStatus: () -> Unit,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -85,16 +101,26 @@ fun UploadScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    var modeIndex by remember { mutableIntStateOf(0) } // 0 = Auto File Upload, 1 = Direct Link
     var selectedFileUri by remember { mutableStateOf<Uri?>(null) }
     var selectedIconUri by remember { mutableStateOf<Uri?>(null) }
     var parsedInfo by remember { mutableStateOf<ParsedPackageInfo?>(null) }
     var inspecting by remember { mutableStateOf(false) }
 
+    var directUrl by remember { mutableStateOf("") }
+    var linkFileType by remember { mutableStateOf("apk") }
+
     var appName by remember { mutableStateOf("") }
     var versionName by remember { mutableStateOf("1.0") }
     var category by remember { mutableStateOf(AppConfig.UPLOAD_CATEGORIES.first()) }
-    var developerName by remember(defaultDeveloperName) { mutableStateOf(defaultDeveloperName) }
+    var developerName by remember { mutableStateOf(defaultDeveloperName) }
     var description by remember { mutableStateOf("") }
+
+    LaunchedEffect(defaultDeveloperName) {
+        if (developerName.isBlank() || developerName == "Creator") {
+            developerName = defaultDeveloperName
+        }
+    }
 
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -146,10 +172,31 @@ fun UploadScreen(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "Anyone can upload any APK or ZIP file — goes live in real time.",
+                        text = "100% free real-time upload — pick an APK or ZIP and publish instantly with no card needed.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+
+            item(key = "mode_toggle") {
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    SegmentedButton(
+                        selected = modeIndex == 0,
+                        onClick = { modeIndex = 0; onClearUploadStatus() },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                        icon = { Icon(Icons.Outlined.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                    ) {
+                        Text("Upload File")
+                    }
+                    SegmentedButton(
+                        selected = modeIndex == 1,
+                        onClick = { modeIndex = 1; onClearUploadStatus() },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                        icon = { Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                    ) {
+                        Text("Use Link")
+                    }
                 }
             }
 
@@ -212,89 +259,127 @@ fun UploadScreen(
                                 }
                             }
 
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        filePicker.launch(
-                                            arrayOf(
-                                                "application/vnd.android.package-archive",
-                                                "application/zip",
-                                                "application/x-zip-compressed",
-                                                "application/octet-stream",
-                                                "*/*"
-                                            )
-                                        )
-                                    },
-                                    enabled = !inspecting && !uploadState.active,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .testTag("pick_package_button")
+                            if (modeIndex == 0) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    if (inspecting) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(18.dp),
-                                            strokeWidth = 2.dp
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Reading file…")
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Outlined.CloudUpload,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            if (parsedInfo == null) "Select APK or ZIP" else "Change File"
-                                        )
+                                    OutlinedButton(
+                                        onClick = {
+                                            filePicker.launch(
+                                                arrayOf(
+                                                    "application/vnd.android.package-archive",
+                                                    "application/zip",
+                                                    "application/x-zip-compressed",
+                                                    "application/octet-stream",
+                                                    "*/*"
+                                                )
+                                            )
+                                        },
+                                        enabled = !inspecting && !uploadState.active,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("pick_package_button")
+                                    ) {
+                                        if (inspecting) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("Reading file…")
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Outlined.CloudUpload,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                if (parsedInfo == null) "Select APK or ZIP" else "Change File"
+                                            )
+                                        }
                                     }
-                                }
-                                Text(
-                                    text = "Supports .apk and .zip up to 150 MB",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        parsedInfo?.let { info ->
-                            val isZip = info.fileType == "zip"
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(MaterialTheme.shapes.medium)
-                                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                    .padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isZip) Icons.Outlined.FolderZip else Icons.Rounded.Android,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(28.dp)
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = info.fileName,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "${Formatters.fileSize(info.fileSizeBytes)} • ${info.fileType.uppercase()}",
+                                        text = "Auto-hosted free up to 150 MB (no link copying)",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                StatusPill(
-                                    label = info.fileType.uppercase(),
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
+                            } else {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        FilterChip(
+                                            selected = linkFileType == "apk",
+                                            onClick = { linkFileType = "apk" },
+                                            label = { Text("APK") }
+                                        )
+                                        FilterChip(
+                                            selected = linkFileType == "zip",
+                                            onClick = { linkFileType = "zip" },
+                                            label = { Text("ZIP") }
+                                        )
+                                    }
+                                    Text(
+                                        text = "Paste a direct HTTPS link from GitHub Releases or Catbox.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
+                        if (modeIndex == 1) {
+                            OutlinedTextField(
+                                value = directUrl,
+                                onValueChange = { directUrl = it },
+                                label = { Text("Direct HTTPS Download Link") },
+                                placeholder = { Text("https://files.catbox.moe/...") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("upload_link_input")
+                            )
+                        } else {
+                            parsedInfo?.let { info ->
+                                val isZip = info.fileType == "zip"
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(MaterialTheme.shapes.medium)
+                                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isZip) Icons.Outlined.FolderZip else Icons.Rounded.Android,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = info.fileName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "${Formatters.fileSize(info.fileSizeBytes)} • ${info.fileType.uppercase()}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    StatusPill(
+                                        label = info.fileType.uppercase(),
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
                             }
                         }
                     }
@@ -419,7 +504,8 @@ fun UploadScreen(
                                 Text(
                                     text = err,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
                         }
@@ -448,30 +534,54 @@ fun UploadScreen(
                             }
                         }
 
+                        val canSubmit = if (modeIndex == 0) {
+                            !uploadState.active && !inspecting && parsedInfo != null
+                        } else {
+                            !uploadState.active && directUrl.trim().startsWith("https://") && appName.isNotBlank()
+                        }
+
                         Button(
                             onClick = {
-                                val uri = selectedFileUri
-                                val info = parsedInfo
-                                if (uri == null || info == null) {
-                                    onNotify("Select an .apk or .zip file first.")
-                                    return@Button
-                                }
                                 if (appName.isBlank()) {
                                     onNotify("Enter an app name.")
                                     return@Button
                                 }
-                                onPublishPackage(
-                                    uri,
-                                    selectedIconUri,
-                                    info,
-                                    appName,
-                                    versionName,
-                                    category,
-                                    developerName,
-                                    description
-                                )
+                                if (modeIndex == 0) {
+                                    val uri = selectedFileUri
+                                    val info = parsedInfo
+                                    if (uri == null || info == null) {
+                                        onNotify("Select an .apk or .zip file first.")
+                                        return@Button
+                                    }
+                                    onPublishPackage(
+                                        uri,
+                                        selectedIconUri,
+                                        info,
+                                        appName,
+                                        versionName,
+                                        category,
+                                        developerName,
+                                        description
+                                    )
+                                } else {
+                                    val cleanUrl = directUrl.trim()
+                                    if (!cleanUrl.startsWith("https://")) {
+                                        onNotify("Enter a valid HTTPS direct download link.")
+                                        return@Button
+                                    }
+                                    onPublishFromLink(
+                                        cleanUrl,
+                                        linkFileType,
+                                        selectedIconUri,
+                                        appName,
+                                        versionName,
+                                        category,
+                                        developerName,
+                                        description
+                                    )
+                                }
                             },
-                            enabled = !uploadState.active && !inspecting && parsedInfo != null,
+                            enabled = canSubmit,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(52.dp)
