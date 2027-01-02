@@ -63,7 +63,7 @@ service cloud.firestore {
              data.storagePath is string && data.storagePath.size() >= 5 && data.storagePath.size() <= 512 &&
              isValidHttpsUrl(data.downloadUrl) &&
              isValidSha256(data.sha256) &&
-             data.fileSizeBytes is int && data.fileSizeBytes >= 1 && data.fileSizeBytes <= 157286400 &&
+             data.fileSizeBytes is int && data.fileSizeBytes >= 1 && data.fileSizeBytes <= 209715200 &&
              data.fileType in ['apk', 'zip'] &&
              data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
              data.downloadCount is int && data.downloadCount >= 0 &&
@@ -72,6 +72,7 @@ service cloud.firestore {
              (!('minSdk' in data) || (data.minSdk is int && data.minSdk >= 1 && data.minSdk <= 40)) &&
              (!('iconUrl' in data) || data.iconUrl == null || isValidHttpsUrl(data.iconUrl)) &&
              (!('screenshotUrls' in data) || isValidScreenshotUrls(data.screenshotUrls)) &&
+             (!('gliderLoginEnabled' in data) || data.gliderLoginEnabled is bool) &&
              isValidTimestamp(data.publishedAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -114,7 +115,8 @@ service cloud.firestore {
                          'description', 'releaseNotes', 'developerName', 'publisherUid',
                          'storagePath', 'downloadUrl', 'sha256', 'fileSizeBytes',
                          'fileType', 'fileName', 'downloadCount', 'status',
-                         'minSdk', 'iconUrl', 'screenshotUrls', 'publishedAt', 'updatedAt'
+                         'minSdk', 'iconUrl', 'screenshotUrls', 'gliderLoginEnabled',
+                         'publishedAt', 'updatedAt'
                        ]) &&
                        isValidPublishedApp(incoming());
 
@@ -127,8 +129,8 @@ service cloud.firestore {
                           incoming().diff(existing()).affectedKeys().hasOnly([
                             'appName', 'packageName', 'category', 'description', 'releaseNotes',
                             'versionName', 'versionCode', 'minSdk', 'iconUrl', 'screenshotUrls',
-                            'storagePath', 'downloadUrl', 'sha256', 'fileSizeBytes',
-                            'fileType', 'fileName', 'updatedAt'
+                            'gliderLoginEnabled', 'storagePath', 'downloadUrl', 'sha256',
+                            'fileSizeBytes', 'fileType', 'fileName', 'updatedAt'
                           ]))
                        );
 

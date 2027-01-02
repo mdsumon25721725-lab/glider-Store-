@@ -20,7 +20,10 @@ data class AccountBackupPayload(
     val bio: String,
     val photoUrl: String?,
     val updatedAtMs: Long,
-    val uploadedAppsCount: Int
+    val uploadedAppsCount: Int,
+    val gliderMailId: String? = null,
+    val gliderMailAppId: String? = null,
+    val gliderLoginEnabled: Boolean = true
 )
 
 object AccountBackupManager {
@@ -34,12 +37,15 @@ object AccountBackupManager {
     suspend fun saveBackupToMyFiles(
         context: Context,
         profile: UserProfile,
-        myApps: List<PublishedApp>
+        myApps: List<PublishedApp>,
+        gliderMailId: String? = null,
+        gliderMailAppId: String? = null,
+        gliderLoginEnabled: Boolean = true
     ): Result<String> = withContext(Dispatchers.IO) {
         if (profile.uid.isBlank()) {
             return@withContext Result.failure(IllegalStateException("Profile ID is empty."))
         }
-        val jsonText = buildBackupJson(profile, myApps)
+        val jsonText = buildBackupJson(profile, myApps, gliderMailId, gliderMailAppId, gliderLoginEnabled)
         val bytes = jsonText.toByteArray(Charsets.UTF_8)
 
         // Always keep an internal mirror so accidental deletion in My Files can be recreated on next launch.
@@ -84,6 +90,13 @@ object AccountBackupManager {
                 bio = candidate.bio,
                 photoUrl = candidate.photoUrl
             )
+            if (!candidate.gliderMailId.isNullOrBlank()) {
+                preferences.gliderMailId = candidate.gliderMailId
+            }
+            if (!candidate.gliderMailAppId.isNullOrBlank()) {
+                preferences.gliderMailAppId = candidate.gliderMailAppId
+            }
+            preferences.gliderLoginEnabled = candidate.gliderLoginEnabled
             return@withContext candidate
         }
         null
@@ -151,7 +164,13 @@ object AccountBackupManager {
         }
     }
 
-    private fun buildBackupJson(profile: UserProfile, myApps: List<PublishedApp>): String {
+    private fun buildBackupJson(
+        profile: UserProfile,
+        myApps: List<PublishedApp>,
+        gliderMailId: String?,
+        gliderMailAppId: String?,
+        gliderLoginEnabled: Boolean
+    ): String {
         val appsArray = JSONArray()
         myApps.forEachIndexed { index, app ->
             appsArray.put(
@@ -170,13 +189,16 @@ object AccountBackupManager {
         }
 
         return JSONObject().apply {
-            put("version", 1)
+            put("version", 2)
             put("app", "Glider Store")
             put("packageId", "com.gliderstore.hub.xz92")
             put("profileId", profile.uid)
             put("displayName", profile.displayName)
             put("bio", profile.bio)
             if (!profile.photoUrl.isNullOrBlank()) put("photoUrl", profile.photoUrl)
+            if (!gliderMailId.isNullOrBlank()) put("gliderMailId", gliderMailId)
+            if (!gliderMailAppId.isNullOrBlank()) put("gliderMailAppId", gliderMailAppId)
+            put("gliderLoginEnabled", gliderLoginEnabled)
             put("updatedAtMs", System.currentTimeMillis())
             put("uploadedApps", appsArray)
         }.toString(2)
@@ -194,6 +216,9 @@ object AccountBackupManager {
             val photoUrl = obj.optString("photoUrl", "").takeIf { it.startsWith("https://") }
             val updatedAt = obj.optLong("updatedAtMs", System.currentTimeMillis())
             val appsCount = obj.optJSONArray("uploadedApps")?.length() ?: 0
+            val mailId = obj.optString("gliderMailId", "").takeIf { it.endsWith("@glider.top") }
+            val mailAppId = obj.optString("gliderMailAppId", "").takeIf { it.isNotBlank() }
+            val loginEnabled = obj.optBoolean("gliderLoginEnabled", true)
             Result.success(
                 AccountBackupPayload(
                     profileId = profileId,
@@ -201,7 +226,10 @@ object AccountBackupManager {
                     bio = bio,
                     photoUrl = photoUrl,
                     updatedAtMs = updatedAt,
-                    uploadedAppsCount = appsCount
+                    uploadedAppsCount = appsCount,
+                    gliderMailId = mailId,
+                    gliderMailAppId = mailAppId,
+                    gliderLoginEnabled = loginEnabled
                 )
             )
         } catch (e: Exception) {

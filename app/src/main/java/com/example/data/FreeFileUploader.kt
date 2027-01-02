@@ -30,7 +30,7 @@ data class FreeUploadResult(
 object FreeFileUploader {
     private const val CATBOX_ENDPOINT = "https://catbox.moe/user/api.php"
     private const val CATBOX_HOST_PREFIX = "https://files.catbox.moe/"
-    const val MAX_UPLOAD_BYTES = 157_286_400L // 150 MB
+    const val MAX_UPLOAD_BYTES = 209_715_200L // 200 MB
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -120,7 +120,7 @@ object FreeFileUploader {
             return@withContext Result.failure(IllegalArgumentException("Selected file could not be read."))
         }
         if (packageFile.length() > MAX_UPLOAD_BYTES) {
-            return@withContext Result.failure(IllegalArgumentException("File exceeds the 150 MB limit."))
+            return@withContext Result.failure(IllegalArgumentException("File exceeds the 200 MB limit."))
         }
 
         val ext = if (fileType.equals("zip", ignoreCase = true)) "zip" else "apk"

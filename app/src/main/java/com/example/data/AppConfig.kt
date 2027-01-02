@@ -2,7 +2,7 @@ package com.example.data
 
 object AppConfig {
     const val PROJECT_ID = "gen-lang-client-0675218252"
-    const val MAX_FILE_BYTES: Long = 157_286_400L // 150 MB
+    const val MAX_FILE_BYTES: Long = 209_715_200L // 200 MB
 
     val CATEGORIES = listOf(
         "All",

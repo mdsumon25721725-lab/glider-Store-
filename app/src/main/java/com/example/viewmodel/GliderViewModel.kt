@@ -10,6 +10,7 @@ import com.example.data.AppPreferences
 import com.example.data.AppReview
 import com.example.data.DownloadProgressState
 import com.example.data.DownloadStatus
+import com.example.data.GliderMailBridge
 import com.example.data.GliderRepository
 import com.example.data.ParsedPackageInfo
 import com.example.data.PublishedApp
@@ -65,6 +66,15 @@ class GliderViewModel(
 
     private val _darkTheme = MutableStateFlow(preferences.darkTheme)
     val darkTheme: StateFlow<Boolean> = _darkTheme.asStateFlow()
+
+    private val _gliderMailId = MutableStateFlow(preferences.gliderMailId)
+    val gliderMailId: StateFlow<String?> = _gliderMailId.asStateFlow()
+
+    private val _gliderMailAppId = MutableStateFlow(preferences.gliderMailAppId)
+    val gliderMailAppId: StateFlow<String?> = _gliderMailAppId.asStateFlow()
+
+    private val _gliderLoginEnabled = MutableStateFlow(preferences.gliderLoginEnabled)
+    val gliderLoginEnabled: StateFlow<Boolean> = _gliderLoginEnabled.asStateFlow()
 
     private val _activeTab = MutableStateFlow(StoreTab.CATALOG)
     val activeTab: StateFlow<StoreTab> = _activeTab.asStateFlow()
@@ -202,6 +212,9 @@ class GliderViewModel(
                         bio = restored.bio,
                         photoUrl = restored.photoUrl
                     )
+                    _gliderMailId.value = restored.gliderMailId ?: preferences.gliderMailId
+                    _gliderMailAppId.value = restored.gliderMailAppId ?: preferences.gliderMailAppId
+                    _gliderLoginEnabled.value = restored.gliderLoginEnabled
                 }
                 startUserStreams()
                 saveBackupSilently()
@@ -277,7 +290,14 @@ class GliderViewModel(
         val profile = _userProfile.value
         val apps = (_myApps.value as? UiState.Success)?.data.orEmpty()
         viewModelScope.launch {
-            AccountBackupManager.saveBackupToMyFiles(ctx, profile, apps)
+            AccountBackupManager.saveBackupToMyFiles(
+                context = ctx,
+                profile = profile,
+                myApps = apps,
+                gliderMailId = _gliderMailId.value,
+                gliderMailAppId = _gliderMailAppId.value,
+                gliderLoginEnabled = _gliderLoginEnabled.value
+            )
                 .onSuccess { location ->
                     _backupStatus.value = "Auto-saved in $location"
                 }
@@ -294,7 +314,14 @@ class GliderViewModel(
         val profile = _userProfile.value
         val apps = (_myApps.value as? UiState.Success)?.data.orEmpty()
         viewModelScope.launch {
-            AccountBackupManager.saveBackupToMyFiles(ctx, profile, apps)
+            AccountBackupManager.saveBackupToMyFiles(
+                context = ctx,
+                profile = profile,
+                myApps = apps,
+                gliderMailId = _gliderMailId.value,
+                gliderMailAppId = _gliderMailAppId.value,
+                gliderLoginEnabled = _gliderLoginEnabled.value
+            )
                 .onSuccess { location ->
                     _backupStatus.value = "Auto-saved in $location"
                     _messages.tryEmit("Backup saved to $location")
@@ -401,6 +428,46 @@ class GliderViewModel(
         _darkTheme.value = next
     }
 
+    fun setGliderLoginEnabled(enabled: Boolean) {
+        preferences.gliderLoginEnabled = enabled
+        _gliderLoginEnabled.value = enabled
+        saveBackupSilently()
+        _messages.tryEmit(
+            if (enabled) "Glider Login option turned ON for downloaded apps."
+            else "Glider Login option turned OFF."
+        )
+    }
+
+    fun connectGliderMail(rawMailId: String, appId: String? = null) {
+        val normalized = GliderMailBridge.normalizeGliderMailId(rawMailId)
+        if (normalized == null) {
+            _messages.tryEmit("Enter a valid @glider.top ID (e.g. yourname@glider.top).")
+            return
+        }
+        val cleanAppId = appId?.trim()?.takeIf { it.isNotEmpty() }
+        preferences.gliderMailId = normalized
+        preferences.gliderMailAppId = cleanAppId
+        _gliderMailId.value = normalized
+        _gliderMailAppId.value = cleanAppId
+        saveBackupSilently()
+        _messages.tryEmit("Connected $normalized!")
+    }
+
+    fun disconnectGliderMail() {
+        preferences.gliderMailId = null
+        preferences.gliderMailAppId = null
+        _gliderMailId.value = null
+        _gliderMailAppId.value = null
+        saveBackupSilently()
+        _messages.tryEmit("Glider Mail disconnected.")
+    }
+
+    fun handleIncomingDeepLink(uri: Uri?) {
+        val callback = GliderMailBridge.parseAuthCallback(uri) ?: return
+        connectGliderMail(callback.gliderMailId, callback.appId)
+        _activeTab.value = StoreTab.PROFILE
+    }
+
     fun selectTab(tab: StoreTab) {
         _activeTab.value = tab
     }
@@ -462,7 +529,8 @@ class GliderViewModel(
         category: String,
         developerName: String,
         description: String,
-        screenshotUris: List<Uri> = emptyList()
+        screenshotUris: List<Uri> = emptyList(),
+        gliderLoginEnabled: Boolean = false
     ) {
         viewModelScope.launch {
             _uploadState.value = UploadProgressState(
@@ -481,7 +549,8 @@ class GliderViewModel(
                 category = category,
                 developerName = developerName,
                 description = description,
-                screenshotUris = screenshotUris
+                screenshotUris = screenshotUris,
+                gliderLoginEnabled = gliderLoginEnabled
             ) { transferred, total, stage ->
                 val ratio = if (total > 0L) transferred.toFloat() / total.toFloat() else 0f
                 _uploadState.value = UploadProgressState(
@@ -518,7 +587,8 @@ class GliderViewModel(
         category: String,
         developerName: String,
         description: String,
-        screenshotUris: List<Uri> = emptyList()
+        screenshotUris: List<Uri> = emptyList(),
+        gliderLoginEnabled: Boolean = false
     ) {
         viewModelScope.launch {
             _uploadState.value = UploadProgressState(
@@ -537,7 +607,8 @@ class GliderViewModel(
                 category = category,
                 developerName = developerName,
                 description = description,
-                screenshotUris = screenshotUris
+                screenshotUris = screenshotUris,
+                gliderLoginEnabled = gliderLoginEnabled
             ) { transferred, total, stage ->
                 val ratio = if (total > 0L) transferred.toFloat() / total.toFloat() else 0f
                 _uploadState.value = UploadProgressState(
@@ -576,7 +647,8 @@ class GliderViewModel(
         newFileUri: Uri? = null,
         newParsedInfo: ParsedPackageInfo? = null,
         keepScreenshotUrls: List<String>? = null,
-        newScreenshotUris: List<Uri> = emptyList()
+        newScreenshotUris: List<Uri> = emptyList(),
+        newGliderLoginEnabled: Boolean? = null
     ) {
         if (_isUpdatingApp.value) return
         viewModelScope.launch {
@@ -599,6 +671,7 @@ class GliderViewModel(
                 newParsedInfo = newParsedInfo,
                 keepScreenshotUrls = keepScreenshotUrls,
                 newScreenshotUris = newScreenshotUris,
+                newGliderLoginEnabled = newGliderLoginEnabled,
                 onProgress = { stage -> _updateStatusLabel.value = stage }
             )
                 .onSuccess {

@@ -1,0 +1,27 @@
+<resources>
+    <string name="app_name">Glider Mail</string>
+    <string name="brand_domain">\@glider.top</string>
+    <string name="nav_inbox">Inbox</string>
+    <string name="nav_apps">Apps</string>
+    <string name="nav_security">Security</string>
+    <string name="search_mail_placeholder">Search in Glider Mail</string>
+    <string name="search_placeholder">Search apps &amp; games</string>
+    <string name="compose">Compose</string>
+    <string name="sign_in">Sign in</string>
+    <string name="create_account">Create account</string>
+    <string name="sign_out">Sign out</string>
+    <string name="connect">Connect</string>
+    <string name="open">Open</string>
+    <string name="connected">Connected</string>
+    <string name="revoke_access">Revoke access</string>
+    <string name="cancel">Cancel</string>
+    <string name="save">Save</string>
+    <string name="delete_account">Delete account</string>
+    <string name="content_desc_glider_logo">Glider Mail logo</string>
+    <string name="content_desc_profile">Account profile</string>
+    <string name="content_desc_theme_toggle">Toggle theme</string>
+    <string name="content_desc_back">Navigate back</string>
+    <string name="content_desc_clear_search">Clear search</string>
+    <string name="content_desc_copy_id">Copy Glider ID</string>
+    <string name="content_desc_copy_otp">Copy 6-digit code</string>
+</resources>

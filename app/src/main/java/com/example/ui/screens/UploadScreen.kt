@@ -48,6 +48,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -87,7 +88,8 @@ fun UploadScreen(
         category: String,
         developerName: String,
         description: String,
-        screenshotUris: List<Uri>
+        screenshotUris: List<Uri>,
+        gliderLoginEnabled: Boolean
     ) -> Unit,
     onPublishFromLink: (
         directUrl: String,
@@ -98,7 +100,8 @@ fun UploadScreen(
         category: String,
         developerName: String,
         description: String,
-        screenshotUris: List<Uri>
+        screenshotUris: List<Uri>,
+        gliderLoginEnabled: Boolean
     ) -> Unit,
     onClearUploadStatus: () -> Unit,
     onNotify: (String) -> Unit,
@@ -122,6 +125,7 @@ fun UploadScreen(
     var category by remember { mutableStateOf(AppConfig.UPLOAD_CATEGORIES.first()) }
     var developerName by remember { mutableStateOf(defaultDeveloperName) }
     var description by remember { mutableStateOf("") }
+    var gliderLoginEnabled by remember { mutableStateOf(false) }
 
     LaunchedEffect(defaultDeveloperName) {
         if (developerName.isBlank() || developerName == "Creator") {
@@ -139,6 +143,7 @@ fun UploadScreen(
             appName = ""
             versionName = "1.0"
             description = ""
+            gliderLoginEnabled = false
         }
     }
 
@@ -346,7 +351,7 @@ fun UploadScreen(
                                         }
                                     }
                                     Text(
-                                        text = "Auto-hosted free up to 150 MB (no link copying)",
+                                        text = "Auto-hosted free up to 200 MB (no link copying)",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -604,6 +609,34 @@ fun UploadScreen(
                                 .testTag("upload_description_input")
                         )
 
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(MaterialTheme.shapes.small)
+                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Glider Login (@glider.top)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Show auto-connect login option when users download this app",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = gliderLoginEnabled,
+                                onCheckedChange = { gliderLoginEnabled = it },
+                                modifier = Modifier.testTag("upload_glider_login_switch")
+                            )
+                        }
+
                         if (uploadState.active) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(
@@ -708,7 +741,8 @@ fun UploadScreen(
                                         category,
                                         developerName,
                                         description,
-                                        selectedScreenshotUris
+                                        selectedScreenshotUris,
+                                        gliderLoginEnabled
                                     )
                                 } else {
                                     val cleanUrl = directUrl.trim()
@@ -725,7 +759,8 @@ fun UploadScreen(
                                         category,
                                         developerName,
                                         description,
-                                        selectedScreenshotUris
+                                        selectedScreenshotUris,
+                                        gliderLoginEnabled
                                     )
                                 }
                             },

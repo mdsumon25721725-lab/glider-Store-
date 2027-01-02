@@ -1,5 +1,7 @@
 package com.example
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -33,7 +35,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -59,8 +63,11 @@ import com.example.viewmodel.LaunchStage
 import com.example.viewmodel.StoreTab
 
 class MainActivity : FragmentActivity() {
+    private var incomingDeepLink by mutableStateOf<Uri?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        incomingDeepLink = intent?.data
         enableEdgeToEdge()
         setContent {
             val viewModel: GliderViewModel = viewModel(
@@ -77,11 +84,24 @@ class MainActivity : FragmentActivity() {
                     }
                 }
             )
+            val linkUri = incomingDeepLink
+            LaunchedEffect(linkUri) {
+                if (linkUri != null) {
+                    viewModel.handleIncomingDeepLink(linkUri)
+                    incomingDeepLink = null
+                }
+            }
             val darkTheme by viewModel.darkTheme.collectAsStateWithLifecycle()
             GliderStoreTheme(darkTheme = darkTheme) {
                 GliderStoreApp(viewModel = viewModel)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        incomingDeepLink = intent.data
     }
 }
 
@@ -116,6 +136,9 @@ private fun GliderStoreApp(viewModel: GliderViewModel) {
     val backupStatus by viewModel.backupStatus.collectAsStateWithLifecycle()
     val isUpdatingApp by viewModel.isUpdatingApp.collectAsStateWithLifecycle()
     val updateStatusLabel by viewModel.updateStatusLabel.collectAsStateWithLifecycle()
+    val gliderMailId by viewModel.gliderMailId.collectAsStateWithLifecycle()
+    val gliderMailAppId by viewModel.gliderMailAppId.collectAsStateWithLifecycle()
+    val gliderLoginEnabled by viewModel.gliderLoginEnabled.collectAsStateWithLifecycle()
 
     LaunchedEffect(viewModel) {
         viewModel.messages.collect { message ->
@@ -235,6 +258,10 @@ private fun GliderStoreApp(viewModel: GliderViewModel) {
                                         reviewSummaries = reviewSummaries,
                                         selectedAppReviews = selectedAppReviews,
                                         isSubmittingReview = isSubmittingReview,
+                                        gliderLoginGlobalEnabled = gliderLoginEnabled,
+                                        gliderMailId = gliderMailId,
+                                        gliderMailAppId = gliderMailAppId,
+                                        onOpenGliderConnect = { viewModel.selectTab(StoreTab.PROFILE) },
                                         onCategorySelected = viewModel::selectCategory,
                                         onSearchChanged = viewModel::updateSearchQuery,
                                         onDownloadAndInstall = { app -> viewModel.downloadAndOpen(context, app) },
@@ -266,6 +293,9 @@ private fun GliderStoreApp(viewModel: GliderViewModel) {
                                         myAppsState = myAppsState,
                                         lockEnabled = lockEnabled,
                                         darkTheme = darkTheme,
+                                        gliderMailId = gliderMailId,
+                                        gliderMailAppId = gliderMailAppId,
+                                        gliderLoginEnabled = gliderLoginEnabled,
                                         backupStatus = backupStatus,
                                         recoveryCode = viewModel.getRecoveryCode(),
                                         isUpdatingApp = isUpdatingApp,
@@ -273,6 +303,9 @@ private fun GliderStoreApp(viewModel: GliderViewModel) {
                                         onSaveProfile = viewModel::saveProfile,
                                         onToggleLock = viewModel::setLockEnabled,
                                         onToggleDarkTheme = viewModel::toggleDarkTheme,
+                                        onToggleGliderLogin = viewModel::setGliderLoginEnabled,
+                                        onConnectGliderMail = viewModel::connectGliderMail,
+                                        onDisconnectGliderMail = viewModel::disconnectGliderMail,
                                         onSaveBackupNow = viewModel::saveBackupNow,
                                         onRestoreBackupUri = viewModel::restoreBackupFromUri,
                                         onRestoreRecoveryCode = viewModel::restoreFromRecoveryCode,

@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.AlternateEmail
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.InstallMobile
@@ -85,6 +86,7 @@ import com.example.R
 import com.example.data.AppConfig
 import com.example.data.AppReview
 import com.example.data.DownloadProgressState
+import com.example.data.GliderMailBridge
 import com.example.data.PublishedApp
 import com.example.data.ReviewSummary
 import com.example.data.UiState
@@ -111,6 +113,10 @@ fun CatalogScreen(
     reviewSummaries: Map<String, ReviewSummary>,
     selectedAppReviews: UiState<List<AppReview>>,
     isSubmittingReview: Boolean,
+    gliderLoginGlobalEnabled: Boolean,
+    gliderMailId: String?,
+    gliderMailAppId: String?,
+    onOpenGliderConnect: () -> Unit,
     onCategorySelected: (String) -> Unit,
     onSearchChanged: (String) -> Unit,
     onDownloadAndInstall: (PublishedApp) -> Unit,
@@ -290,6 +296,15 @@ fun CatalogScreen(
                 reviewsState = selectedAppReviews,
                 currentUserUid = currentUserUid,
                 isSubmittingReview = isSubmittingReview,
+                gliderLoginGlobalEnabled = gliderLoginGlobalEnabled,
+                gliderMailId = gliderMailId,
+                gliderMailAppId = gliderMailAppId,
+                onOpenGliderConnect = {
+                    selectedAppId = null
+                    lastSelectedSnapshot = null
+                    onOpenGliderConnect()
+                },
+                onNotify = onNotify,
                 onDownloadOrInstall = {
                     val dl = downloadStates[app.id]
                     if (dl?.isReadyToInstall == true) {
@@ -619,6 +634,11 @@ private fun AppDetailSheetContent(
     reviewsState: UiState<List<AppReview>>,
     currentUserUid: String?,
     isSubmittingReview: Boolean,
+    gliderLoginGlobalEnabled: Boolean,
+    gliderMailId: String?,
+    gliderMailAppId: String?,
+    onOpenGliderConnect: () -> Unit,
+    onNotify: (String) -> Unit,
     onDownloadOrInstall: () -> Unit,
     onRedownload: () -> Unit,
     onSubmitReview: (rating: Int, comment: String) -> Unit,
@@ -696,6 +716,13 @@ private fun AppDetailSheetContent(
                             label = "UPDATED",
                             containerColor = MaterialTheme.colorScheme.secondaryContainer,
                             contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                    if (gliderLoginGlobalEnabled && app.gliderLoginEnabled) {
+                        StatusPill(
+                            label = "GLIDER LOGIN",
+                            containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                            contentColor = MaterialTheme.colorScheme.primary
                         )
                     }
                 }
@@ -856,6 +883,71 @@ private fun AppDetailSheetContent(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error
                 )
+            }
+        }
+
+        if (gliderLoginGlobalEnabled && app.gliderLoginEnabled) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.medium)
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f))
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.AlternateEmail,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (!gliderMailId.isNullOrBlank()) "Glider Mail Connected" else "Glider Login Ready",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (!gliderMailId.isNullOrBlank()) {
+                            "Auto-login as $gliderMailId"
+                        } else {
+                            "Connect your @glider.top account in Profile to auto-login."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2
+                    )
+                }
+                if (!gliderMailId.isNullOrBlank()) {
+                    OutlinedButton(
+                        onClick = {
+                            GliderMailBridge.launchAppWithGliderLogin(
+                                context = context,
+                                packageName = app.packageName,
+                                gliderMailId = gliderMailId,
+                                gliderMailAppId = gliderMailAppId,
+                                loginEnabled = true
+                            ).onFailure { err ->
+                                onNotify(err.localizedMessage ?: "Install this app first.")
+                            }
+                        },
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("open_with_glider_login_button")
+                    ) {
+                        Text("Open")
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onOpenGliderConnect,
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("connect_glider_from_detail_button")
+                    ) {
+                        Text("Connect")
+                    }
+                }
             }
         }
 

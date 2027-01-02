@@ -51,7 +51,7 @@ object ApkInspector {
                             totalBytes += read
                             if (totalBytes > AppConfig.MAX_FILE_BYTES) {
                                 return@withContext Result.failure(
-                                    IllegalArgumentException("File exceeds the 150 MB maximum upload limit.")
+                                    IllegalArgumentException("File exceeds the 200 MB maximum upload limit.")
                                 )
                             }
                             digest.update(buffer, 0, read)

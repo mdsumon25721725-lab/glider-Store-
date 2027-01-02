@@ -23,6 +23,7 @@ data class PublishedApp(
     val minSdk: Long = 24L,
     val iconUrl: String? = null,
     val screenshotUrls: List<String> = emptyList(),
+    val gliderLoginEnabled: Boolean = false,
     val downloadCount: Long = 0L,
     val status: String = "published",
     val publishedAt: Timestamp? = null,

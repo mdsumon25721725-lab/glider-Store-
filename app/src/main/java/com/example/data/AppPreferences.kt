@@ -76,6 +76,24 @@ class AppPreferences(context: Context) {
             prefs.edit().putBoolean(KEY_DARK_THEME, value).apply()
         }
 
+    var gliderMailId: String?
+        get() = prefs.getString(KEY_GLIDER_MAIL_ID, null)?.takeIf { it.isNotBlank() }
+        set(value) {
+            prefs.edit().putString(KEY_GLIDER_MAIL_ID, value?.trim()?.take(120)).apply()
+        }
+
+    var gliderMailAppId: String?
+        get() = prefs.getString(KEY_GLIDER_MAIL_APP_ID, null)?.takeIf { it.isNotBlank() }
+        set(value) {
+            prefs.edit().putString(KEY_GLIDER_MAIL_APP_ID, value?.trim()?.take(120)).apply()
+        }
+
+    var gliderLoginEnabled: Boolean
+        get() = prefs.getBoolean(KEY_GLIDER_LOGIN_ENABLED, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_GLIDER_LOGIN_ENABLED, value).apply()
+        }
+
     companion object {
         private const val PREFS_NAME = "store_device_prefs"
         private const val KEY_DEVICE_ID = "public_profile_id"
@@ -85,5 +103,8 @@ class AppPreferences(context: Context) {
         private const val KEY_LOCK_ENABLED = "biometric_lock_enabled"
         private const val KEY_LOCK_PROMPT_SEEN = "biometric_prompt_seen"
         private const val KEY_DARK_THEME = "dark_theme"
+        private const val KEY_GLIDER_MAIL_ID = "glider_mail_id"
+        private const val KEY_GLIDER_MAIL_APP_ID = "glider_mail_app_id"
+        private const val KEY_GLIDER_LOGIN_ENABLED = "glider_login_enabled"
     }
 }

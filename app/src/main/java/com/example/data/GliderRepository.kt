@@ -124,6 +124,7 @@ class GliderRepository(
         developerName: String,
         description: String,
         screenshotUris: List<Uri> = emptyList(),
+        gliderLoginEnabled: Boolean = false,
         onProgress: (transferred: Long, total: Long, stage: String) -> Unit
     ): Result<String> {
         val appId = "app_${UUID.randomUUID().toString().replace("-", "").take(20)}"
@@ -137,7 +138,7 @@ class GliderRepository(
             val trimmedDesc = description.trim().ifBlank { "Uploaded ${parsed.fileType.uppercase()} package" }
             require(trimmedName.length in 1..80) { "App name must be 1–80 characters." }
             require(category in AppConfig.UPLOAD_CATEGORIES) { "Please pick a valid category." }
-            require(parsed.fileSizeBytes in 1..AppConfig.MAX_FILE_BYTES) { "File exceeds the 150 MB limit." }
+            require(parsed.fileSizeBytes in 1..AppConfig.MAX_FILE_BYTES) { "File exceeds the 200 MB limit." }
 
             var iconUrl: String? = null
             if (iconUri != null) {
@@ -211,6 +212,7 @@ class GliderRepository(
             if (uploadedScreenshots.isNotEmpty()) {
                 payload["screenshotUrls"] = uploadedScreenshots
             }
+            payload["gliderLoginEnabled"] = gliderLoginEnabled
 
             requireDb().collection("published_apps").document(appId).set(payload).await()
             Result.success(appId)
@@ -235,6 +237,7 @@ class GliderRepository(
         developerName: String,
         description: String,
         screenshotUris: List<Uri> = emptyList(),
+        gliderLoginEnabled: Boolean = false,
         onProgress: (transferred: Long, total: Long, stage: String) -> Unit
     ): Result<String> {
         val appId = "app_${UUID.randomUUID().toString().replace("-", "").take(20)}"
@@ -323,6 +326,7 @@ class GliderRepository(
             if (uploadedScreenshots.isNotEmpty()) {
                 payload["screenshotUrls"] = uploadedScreenshots
             }
+            payload["gliderLoginEnabled"] = gliderLoginEnabled
 
             onProgress(90L, 100L, "Publishing live…")
             requireDb().collection("published_apps").document(appId).set(payload).await()
@@ -351,6 +355,7 @@ class GliderRepository(
         newParsedInfo: ParsedPackageInfo? = null,
         keepScreenshotUrls: List<String>? = null,
         newScreenshotUris: List<Uri> = emptyList(),
+        newGliderLoginEnabled: Boolean? = null,
         onProgress: (stage: String) -> Unit = {}
     ): Result<Unit> {
         val docPath = "published_apps/${app.id}"
@@ -410,10 +415,14 @@ class GliderRepository(
                 updates["screenshotUrls"] = baseList
             }
 
+            if (newGliderLoginEnabled != null) {
+                updates["gliderLoginEnabled"] = newGliderLoginEnabled
+            }
+
             if (newFileUri != null && newParsedInfo != null) {
                 val ext = if (newParsedInfo.fileType.equals("zip", ignoreCase = true)) "zip" else "apk"
                 require(newParsedInfo.fileSizeBytes in 1..AppConfig.MAX_FILE_BYTES) {
-                    "File exceeds the 150 MB limit."
+                    "File exceeds the 200 MB limit."
                 }
                 onProgress("Preparing updated ${ext.uppercase()}…")
                 val tempPackage = copyUriToTempFile(newFileUri, "update_pkg", ext)

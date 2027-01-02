@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
+import androidx.compose.material.icons.outlined.AlternateEmail
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -86,6 +87,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.data.ApkInspector
 import com.example.data.AppConfig
+import com.example.data.GliderMailBridge
 import com.example.data.ParsedPackageInfo
 import com.example.data.PublishedApp
 import com.example.data.UiState
@@ -102,6 +104,9 @@ fun ProfileScreen(
     myAppsState: UiState<List<PublishedApp>>,
     lockEnabled: Boolean,
     darkTheme: Boolean,
+    gliderMailId: String?,
+    gliderMailAppId: String?,
+    gliderLoginEnabled: Boolean,
     backupStatus: String,
     recoveryCode: String,
     isUpdatingApp: Boolean,
@@ -109,6 +114,9 @@ fun ProfileScreen(
     onSaveProfile: (displayName: String, bio: String, newPhotoUri: Uri?) -> Unit,
     onToggleLock: (Boolean) -> Unit,
     onToggleDarkTheme: () -> Unit,
+    onToggleGliderLogin: (Boolean) -> Unit,
+    onConnectGliderMail: (mailId: String, appId: String?) -> Unit,
+    onDisconnectGliderMail: () -> Unit,
     onSaveBackupNow: () -> Unit,
     onRestoreBackupUri: (Uri) -> Unit,
     onRestoreRecoveryCode: (String) -> Unit,
@@ -123,7 +131,8 @@ fun ProfileScreen(
         fileUri: Uri?,
         parsedInfo: ParsedPackageInfo?,
         keepScreenshotUrls: List<String>?,
-        newScreenshotUris: List<Uri>
+        newScreenshotUris: List<Uri>,
+        newGliderLoginEnabled: Boolean?
     ) -> Unit,
     onDeleteApp: (PublishedApp) -> Unit,
     onNotify: (String) -> Unit,
@@ -140,6 +149,9 @@ fun ProfileScreen(
     var editingApp by remember { mutableStateOf<PublishedApp?>(null) }
     var showRecoveryDialog by remember { mutableStateOf(false) }
     var pastedRecoveryCode by remember { mutableStateOf("") }
+    var showGliderMailDialog by remember { mutableStateOf(false) }
+    var draftGliderMail by remember(gliderMailId) { mutableStateOf(gliderMailId.orEmpty()) }
+    var draftGliderAppId by remember(gliderMailAppId) { mutableStateOf(gliderMailAppId.orEmpty()) }
 
     val backupPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -449,6 +461,130 @@ fun ProfileScreen(
                 }
             }
 
+            item(key = "glider_mail_card") {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    shape = MaterialTheme.shapes.large
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AlternateEmail,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Glider Mail (@glider.top)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (!gliderMailId.isNullOrBlank()) {
+                                        "Connected: $gliderMailId"
+                                    } else {
+                                        "Not connected yet"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (!gliderMailId.isNullOrBlank()) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                            if (!gliderMailId.isNullOrBlank()) {
+                                StatusPill(
+                                    label = "LINKED",
+                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Glider Login Option",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "When ON, compatible downloaded apps show the Glider Mail auto-login option. When OFF, it stays hidden.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = gliderLoginEnabled,
+                                onCheckedChange = onToggleGliderLogin,
+                                modifier = Modifier.testTag("glider_login_global_switch")
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    draftGliderMail = gliderMailId.orEmpty()
+                                    draftGliderAppId = gliderMailAppId.orEmpty()
+                                    showGliderMailDialog = true
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("connect_glider_mail_button")
+                            ) {
+                                Text(
+                                    if (gliderMailId.isNullOrBlank()) "Connect Account" else "Manage Account",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    GliderMailBridge.openGliderMailForConnect(context, userProfile.uid)
+                                        .onFailure { err -> onNotify(err.localizedMessage ?: "Open Glider Mail to link.") }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("open_glider_mail_button")
+                            ) {
+                                Text("Open Mail App", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+
+                        if (!gliderMailId.isNullOrBlank()) {
+                            TextButton(
+                                onClick = onDisconnectGliderMail,
+                                modifier = Modifier.align(Alignment.End)
+                            ) {
+                                Text("Disconnect", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+
             item(key = "account_backup_card") {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -698,9 +834,61 @@ fun ProfileScreen(
             app = target,
             onDismiss = { editingApp = null },
             onNotify = onNotify,
-            onSave = { name, version, category, description, releaseNotes, newIconUri, newFileUri, newParsedInfo, keptUrls, newShots ->
-                onUpdateApp(target, name, version, category, description, releaseNotes, newIconUri, newFileUri, newParsedInfo, keptUrls, newShots)
+            onSave = { name, version, category, description, releaseNotes, newIconUri, newFileUri, newParsedInfo, keptUrls, newShots, newGliderLogin ->
+                onUpdateApp(target, name, version, category, description, releaseNotes, newIconUri, newFileUri, newParsedInfo, keptUrls, newShots, newGliderLogin)
                 editingApp = null
+            }
+        )
+    }
+
+    if (showGliderMailDialog) {
+        AlertDialog(
+            onDismissRequest = { showGliderMailDialog = false },
+            title = { Text("Connect Glider Mail") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Enter your @glider.top ID to auto-attach it when launching apps with Glider Login enabled.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = draftGliderMail,
+                        onValueChange = { draftGliderMail = it },
+                        label = { Text("Glider Mail ID") },
+                        placeholder = { Text("yourname@glider.top") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("glider_mail_id_input")
+                    )
+                    OutlinedTextField(
+                        value = draftGliderAppId,
+                        onValueChange = { draftGliderAppId = it },
+                        label = { Text("Developer App ID (Optional)") },
+                        placeholder = { Text("From Glider Mail → Security") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("glider_mail_app_id_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onConnectGliderMail(draftGliderMail, draftGliderAppId.ifBlank { null })
+                        showGliderMailDialog = false
+                    },
+                    enabled = draftGliderMail.isNotBlank()
+                ) {
+                    Text("Connect")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showGliderMailDialog = false }) {
+                    Text("Cancel")
+                }
             }
         )
     }
@@ -754,7 +942,8 @@ private fun EditAppDialog(
         fileUri: Uri?,
         parsedInfo: ParsedPackageInfo?,
         keepScreenshotUrls: List<String>?,
-        newScreenshotUris: List<Uri>
+        newScreenshotUris: List<Uri>,
+        newGliderLoginEnabled: Boolean?
     ) -> Unit
 ) {
     val context = LocalContext.current
@@ -765,6 +954,7 @@ private fun EditAppDialog(
     var category by remember(app.id) { mutableStateOf(app.category) }
     var description by remember(app.id) { mutableStateOf(app.description) }
     var releaseNotes by remember(app.id) { mutableStateOf("") }
+    var appGliderLoginEnabled by remember(app.id) { mutableStateOf(app.gliderLoginEnabled) }
     var newIconUri by remember(app.id) { mutableStateOf<Uri?>(null) }
     var newFileUri by remember(app.id) { mutableStateOf<Uri?>(null) }
     var newParsedInfo by remember(app.id) { mutableStateOf<ParsedPackageInfo?>(null) }
@@ -1053,12 +1243,35 @@ private fun EditAppDialog(
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth()
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Glider Login (@glider.top)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Allow auto-login option on download",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = appGliderLoginEnabled,
+                        onCheckedChange = { appGliderLoginEnabled = it }
+                    )
+                }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
                     val shotsChanged = keptScreenshotUrls != app.screenshotUrls || newScreenshotUris.isNotEmpty()
+                    val loginChanged = appGliderLoginEnabled != app.gliderLoginEnabled
                     onSave(
                         name,
                         version,
@@ -1069,7 +1282,8 @@ private fun EditAppDialog(
                         newFileUri,
                         newParsedInfo,
                         if (shotsChanged) keptScreenshotUrls else null,
-                        newScreenshotUris
+                        newScreenshotUris,
+                        if (loginChanged) appGliderLoginEnabled else null
                     )
                 },
                 enabled = name.isNotBlank() && !inspectingFile
