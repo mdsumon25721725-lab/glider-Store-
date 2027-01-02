@@ -229,12 +229,16 @@ fun ProfileScreen(
                                         .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape),
                                     contentAlignment = Alignment.Center
                                 ) {
+                                    Text(
+                                        text = userProfile.displayName.take(1).uppercase().ifBlank { "C" },
+                                        style = MaterialTheme.typography.headlineLarge,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
                                     if (displayModel != null) {
                                         val req = remember(displayModel, context) {
                                             ImageRequest.Builder(context)
                                                 .data(displayModel)
-                                                .addHeader("User-Agent", "GliderStoreAndroid/1.0")
-                                                .crossfade(true)
+                                                .crossfade(false)
                                                 .build()
                                         }
                                         AsyncImage(
@@ -242,12 +246,6 @@ fun ProfileScreen(
                                             contentDescription = "Profile photo",
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Text(
-                                            text = userProfile.displayName.take(1).uppercase().ifBlank { "C" },
-                                            style = MaterialTheme.typography.headlineLarge,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer
                                         )
                                     }
                                 }
@@ -554,7 +552,7 @@ fun ProfileScreen(
                                     .testTag("connect_glider_mail_button")
                             ) {
                                 Text(
-                                    if (gliderMailId.isNullOrBlank()) "Connect Account" else "Manage Account",
+                                    if (gliderMailId.isNullOrBlank()) "Connect" else "Manage",
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -569,7 +567,7 @@ fun ProfileScreen(
                                     .height(48.dp)
                                     .testTag("open_glider_mail_button")
                             ) {
-                                Text("Open Mail App", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("Open Mail", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
 
@@ -1028,8 +1026,7 @@ private fun EditAppDialog(
                             val req = remember(model, context) {
                                 ImageRequest.Builder(context)
                                     .data(model)
-                                    .addHeader("User-Agent", "GliderStoreAndroid/1.0")
-                                    .crossfade(true)
+                                    .crossfade(false)
                                     .build()
                             }
                             AsyncImage(
@@ -1177,8 +1174,7 @@ private fun EditAppDialog(
                                 val req = remember(url, context) {
                                     ImageRequest.Builder(context)
                                         .data(url)
-                                        .addHeader("User-Agent", "GliderStoreAndroid/1.0")
-                                        .crossfade(true)
+                                        .crossfade(false)
                                         .build()
                                 }
                                 AsyncImage(

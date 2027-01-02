@@ -32,12 +32,7 @@ object FreeFileUploader {
     private const val CATBOX_HOST_PREFIX = "https://files.catbox.moe/"
     const val MAX_UPLOAD_BYTES = 209_715_200L // 200 MB
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(180, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+    private val client get() = GliderHttp.uploadClient
 
     suspend fun prepareAndUploadImage(
         context: Context,
@@ -218,7 +213,6 @@ object FreeFileUploader {
 
         val request = Request.Builder()
             .url(CATBOX_ENDPOINT)
-            .header("User-Agent", "GliderStoreAndroid/1.0")
             .post(multipart)
             .build()
 
@@ -298,7 +292,7 @@ object FreeFileUploader {
                     sink.write(buffer, read)
                     sent += read
                     val now = System.currentTimeMillis()
-                    if (now - lastEmit >= 100L || sent >= total) {
+                    if (now - lastEmit >= 150L || sent >= total) {
                         lastEmit = now
                         onProgress(sent, total)
                     }

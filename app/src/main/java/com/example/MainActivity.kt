@@ -49,7 +49,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import coil.Coil
 import com.example.data.AppPreferences
+import com.example.data.GliderHttp
 import com.example.data.GliderRepository
 import com.example.ui.screens.CatalogScreen
 import com.example.ui.screens.ProfileScreen
@@ -67,6 +69,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Coil.setImageLoader(GliderHttp.getImageLoader(applicationContext))
         incomingDeepLink = intent?.data
         enableEdgeToEdge()
         setContent {

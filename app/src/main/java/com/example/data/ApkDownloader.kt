@@ -8,22 +8,16 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
-import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 
 object ApkDownloader {
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
 
     suspend fun downloadToCache(
         context: Context,
@@ -47,63 +41,86 @@ object ApkDownloader {
         val downloadedFile = File(dir, "$safeName.$downloadExt")
         val tempFile = File(dir, "$safeName.$downloadExt.part")
 
-        try {
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", "GliderStoreAndroid/1.0")
-                .build()
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    return@withContext Result.failure(
-                        IOException("Download server returned HTTP ${response.code}.")
-                    )
-                }
-                val body = response.body
-                    ?: return@withContext Result.failure(IOException("Empty download response."))
-                val total = if (body.contentLength() > 0L) body.contentLength() else expectedBytes.coerceAtLeast(0L)
-                var readTotal = 0L
-                var lastEmitTime = 0L
+        var lastError: Exception? = null
+        val maxAttempts = 3
+        for (attempt in 1..maxAttempts) {
+            try {
+                val request = Request.Builder()
+                    .url(url)
+                    .build()
+                GliderHttp.downloadClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        val code = response.code
+                        if (code == 429 || code in 500..599) {
+                            throw IOException("Download server busy (HTTP $code).")
+                        }
+                        return@withContext Result.failure(
+                            IOException("Download blocked or unavailable (HTTP $code). Try mobile data/Wi-Fi.")
+                        )
+                    }
+                    val body = response.body
+                        ?: return@withContext Result.failure(IOException("Empty download response."))
+                    val total = if (body.contentLength() > 0L) body.contentLength() else expectedBytes.coerceAtLeast(0L)
+                    var readTotal = 0L
+                    var lastEmitTime = 0L
 
-                body.byteStream().use { input ->
-                    FileOutputStream(tempFile).use { output ->
-                        val buffer = ByteArray(16 * 1024)
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read <= 0) break
-                            output.write(buffer, 0, read)
-                            readTotal += read
-                            val now = System.currentTimeMillis()
-                            if (now - lastEmitTime >= 80L || (total > 0L && readTotal >= total)) {
-                                lastEmitTime = now
-                                onProgress(readTotal, total.coerceAtLeast(readTotal))
+                    body.byteStream().use { input ->
+                        FileOutputStream(tempFile).use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                output.write(buffer, 0, read)
+                                readTotal += read
+                                val now = System.currentTimeMillis()
+                                if (now - lastEmitTime >= 150L || (total > 0L && readTotal >= total)) {
+                                    lastEmitTime = now
+                                    onProgress(readTotal, total.coerceAtLeast(readTotal))
+                                }
                             }
                         }
                     }
+                    onProgress(readTotal, total.coerceAtLeast(readTotal))
                 }
-                onProgress(readTotal, total.coerceAtLeast(readTotal))
-            }
 
-            if (downloadedFile.exists()) downloadedFile.delete()
-            if (!tempFile.renameTo(downloadedFile)) {
-                tempFile.copyTo(downloadedFile, overwrite = true)
+                if (downloadedFile.exists()) downloadedFile.delete()
+                if (!tempFile.renameTo(downloadedFile)) {
+                    tempFile.copyTo(downloadedFile, overwrite = true)
+                    tempFile.delete()
+                }
+
+                // If this APK was stored inside a wrapper ZIP, auto-extract the APK so Android installs it in 1 tap.
+                if (isWrappedApk || (isApk && isZipWrappingSingleApk(downloadedFile))) {
+                    val extractedApk = File(dir, "$safeName.apk")
+                    val ok = extractFirstApk(downloadedFile, extractedApk)
+                    if (ok) {
+                        downloadedFile.delete()
+                        return@withContext Result.success(extractedApk)
+                    }
+                }
+
+                return@withContext Result.success(downloadedFile)
+            } catch (e: Exception) {
+                lastError = e
                 tempFile.delete()
-            }
-
-            // If this APK was stored inside a wrapper ZIP, auto-extract the APK so Android installs it in 1 tap.
-            if (isWrappedApk || (isApk && isZipWrappingSingleApk(downloadedFile))) {
-                val extractedApk = File(dir, "$safeName.apk")
-                val ok = extractFirstApk(downloadedFile, extractedApk)
-                if (ok) {
-                    downloadedFile.delete()
-                    return@withContext Result.success(extractedApk)
+                if (attempt < maxAttempts) {
+                    delay(attempt * 800L)
                 }
             }
-
-            Result.success(downloadedFile)
-        } catch (e: Exception) {
-            tempFile.delete()
-            Result.failure(e)
         }
+
+        val message = lastError?.localizedMessage?.takeIf { it.isNotBlank() }
+            ?: "Download server could not be reached. Check internet or try mobile data/Wi-Fi."
+        Result.failure(
+            IOException(
+                if (message.contains("timeout", ignoreCase = true) || message.contains("Unable to resolve", ignoreCase = true)) {
+                    "Download server unreachable on this network. Try switching between Wi-Fi and mobile data."
+                } else {
+                    message
+                },
+                lastError
+            )
+        )
     }
 
     private fun isZipWrappingSingleApk(file: File): Boolean {

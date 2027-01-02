@@ -961,8 +961,7 @@ private fun AppDetailSheetContent(
                     val req = remember(url, context) {
                         ImageRequest.Builder(context)
                             .data(url)
-                            .addHeader("User-Agent", "GliderStoreAndroid/1.0")
-                            .crossfade(true)
+                            .crossfade(false)
                             .build()
                     }
                     Box(
@@ -1099,8 +1098,7 @@ private fun FullscreenImageViewerDialog(
                 val req = remember(url, context) {
                     ImageRequest.Builder(context)
                         .data(url)
-                        .addHeader("User-Agent", "GliderStoreAndroid/1.0")
-                        .crossfade(true)
+                        .crossfade(false)
                         .build()
                 }
                 Box(

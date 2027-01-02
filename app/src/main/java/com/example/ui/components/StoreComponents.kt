@@ -42,6 +42,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,6 +57,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
 import com.example.data.AppConfig
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import kotlin.math.abs
@@ -108,13 +111,14 @@ fun GliderAppGlyph(
         )
         if (!iconUrl.isNullOrBlank() && iconUrl.startsWith("https://", ignoreCase = true)) {
             val ctx = LocalContext.current
-            val request = coil.request.ImageRequest.Builder(ctx)
-                .data(iconUrl)
-                .addHeader("User-Agent", "GliderStoreAndroid/1.0")
-                .crossfade(true)
-                .diskCachePolicy(coil.request.CachePolicy.ENABLED)
-                .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
-                .build()
+            val request = remember(iconUrl, ctx) {
+                ImageRequest.Builder(ctx)
+                    .data(iconUrl)
+                    .crossfade(false)
+                    .diskCachePolicy(CachePolicy.ENABLED)
+                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .build()
+            }
             AsyncImage(
                 model = request,
                 contentDescription = "$appName logo",

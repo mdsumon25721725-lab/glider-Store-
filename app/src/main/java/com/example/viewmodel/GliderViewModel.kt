@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -182,15 +183,18 @@ class GliderViewModel(
             }
             else -> state
         }
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000L),
-        initialValue = UiState.Loading
-    )
+    }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = UiState.Loading
+        )
 
     private var userStreamsJob: Job? = null
     private var reviewsJob: Job? = null
     private val appReviewJobs = mutableMapOf<String, Job>()
+    private var lastBackupFingerprint: Int = 0
 
     init {
         viewModelScope.launch {
@@ -236,8 +240,10 @@ class GliderViewModel(
                     repository.observeAppReviews(app.id)
                         .catch { /* Keep previous summary if transient error occurs */ }
                         .collect { reviews ->
+                            val newSummary = ReviewSummary.fromReviews(reviews)
                             _reviewSummaries.update { current ->
-                                current + (app.id to ReviewSummary.fromReviews(reviews))
+                                if (current[app.id] == newSummary) current
+                                else current + (app.id to newSummary)
                             }
                         }
                 }
@@ -289,14 +295,30 @@ class GliderViewModel(
         val ctx = appContext ?: return
         val profile = _userProfile.value
         val apps = (_myApps.value as? UiState.Success)?.data.orEmpty()
+        val mailId = _gliderMailId.value
+        val mailAppId = _gliderMailAppId.value
+        val loginOn = _gliderLoginEnabled.value
+        val fingerprint = listOf(
+            profile.uid,
+            profile.displayName,
+            profile.bio,
+            profile.photoUrl.orEmpty(),
+            mailId.orEmpty(),
+            mailAppId.orEmpty(),
+            loginOn.toString(),
+            apps.joinToString(",") { "${it.id}:${it.versionCode}:${it.iconUrl.orEmpty()}" }
+        ).joinToString("|").hashCode()
+        if (fingerprint == lastBackupFingerprint) return
+        lastBackupFingerprint = fingerprint
+
         viewModelScope.launch {
             AccountBackupManager.saveBackupToMyFiles(
                 context = ctx,
                 profile = profile,
                 myApps = apps,
-                gliderMailId = _gliderMailId.value,
-                gliderMailAppId = _gliderMailAppId.value,
-                gliderLoginEnabled = _gliderLoginEnabled.value
+                gliderMailId = mailId,
+                gliderMailAppId = mailAppId,
+                gliderLoginEnabled = loginOn
             )
                 .onSuccess { location ->
                     _backupStatus.value = "Auto-saved in $location"
